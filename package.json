@@ -1,0 +1,69 @@
+{
+  "name": "env-contextual-peek",
+  "displayName": ".env Contextual Peek",
+  "description": "Peek at .env variables directly from your code without leaving the editor.",
+  "version": "1.0.0",
+  "publisher": "ajkaarthick",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Other"
+  ],
+  "keywords": [
+    "env",
+    "dotenv",
+    "environment",
+    "process.env",
+    "vite",
+    "hover",
+    "peek"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "onLanguage:javascript",
+    "onLanguage:typescript",
+    "onLanguage:javascriptreact",
+    "onLanguage:typescriptreact"
+  ],
+  "icon": "images/icon.png",
+  "contributes": {
+    "commands": [
+      {
+        "command": "envContextualPeek.openEnvFile",
+        "title": ".env Contextual Peek: Open Environment File"
+      },
+      {
+        "command": "envContextualPeek.refresh",
+        "title": ".env Contextual Peek: Refresh Environment Variables"
+      }
+    ],
+    "configuration": {
+      "title": ".env Contextual Peek",
+      "properties": {
+        "envContextualPeek.showValues": {
+          "type": "boolean",
+          "default": false,
+          "description": "Controls whether environment variable values are shown unmasked in hovers. WARNING: Enabling this may expose sensitive secrets in your editor."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run build",
+    "compile": "tsc --noEmit",
+    "build": "node esbuild.js --production",
+    "watch": "node esbuild.js --watch",
+    "test": "vitest run",
+    "package": "vsce package --no-dependencies --allow-missing-repository"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "@types/vscode": "^1.85.0",
+    "esbuild": "^0.21.5",
+    "typescript": "^5.4.5",
+    "vitest": "^1.6.0"
+  }
+}
