@@ -1,7 +1,8 @@
 # .env Contextual Peek
 
-[![Version](https://img.shields.io/badge/version-1.0.0-blue.svg)](#)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](#)
+[![Version](https://img.shields.io/badge/version-1.0.1-blue.svg)](https://github.com/AJ-Kaarthick/env-contextual-peek)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://github.com/AJ-Kaarthick/env-contextual-peek/blob/main/LICENSE)
+[![GitHub](https://img.shields.io/badge/GitHub-Repository-181717.svg?logo=github)](https://github.com/AJ-Kaarthick/env-contextual-peek)
 
 **Peek at environment variables directly from your code without leaving the editor.**
 
@@ -150,6 +151,13 @@ Access these commands from the Command Palette (`Ctrl+Shift+P` / `Cmd+Shift+P`):
 
 - **JavaScript / TypeScript Focused:** Version 1.0 focuses on JS/TS syntax (`process.env` and `import.meta.env`). Other languages (Python `os.environ`, Rust, Go, etc.) are not covered in v1.
 - **Static Resolution Only:** The extension performs static inspection of workspace files. It does not inspect machine-level environment variables (e.g. `export FOO=bar` in your terminal shell or system daemon).
+
+---
+
+## Repository & Feedback
+
+- **GitHub Repository:** [https://github.com/AJ-Kaarthick/env-contextual-peek](https://github.com/AJ-Kaarthick/env-contextual-peek)
+- **Issue Tracker:** [https://github.com/AJ-Kaarthick/env-contextual-peek/issues](https://github.com/AJ-Kaarthick/env-contextual-peek/issues)
 
 ---
 

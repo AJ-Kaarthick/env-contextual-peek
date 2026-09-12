@@ -2,9 +2,17 @@
   "name": "env-contextual-peek",
   "displayName": ".env Contextual Peek",
   "description": "Peek at .env variables directly from your code without leaving the editor.",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "publisher": "ajkaarthick",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/AJ-Kaarthick/env-contextual-peek.git"
+  },
+  "bugs": {
+    "url": "https://github.com/AJ-Kaarthick/env-contextual-peek/issues"
+  },
+  "homepage": "https://github.com/AJ-Kaarthick/env-contextual-peek",
   "engines": {
     "vscode": "^1.85.0"
   },
@@ -57,7 +65,7 @@
     "build": "node esbuild.js --production",
     "watch": "node esbuild.js --watch",
     "test": "vitest run",
-    "package": "vsce package --no-dependencies --allow-missing-repository"
+    "package": "vsce package --no-dependencies"
   },
   "devDependencies": {
     "@types/node": "^20.11.0",

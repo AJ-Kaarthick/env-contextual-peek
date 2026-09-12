@@ -5,6 +5,13 @@ All notable changes to the **.env Contextual Peek** extension will be documented
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1] - 2026-09-12
+
+### Changed
+- Added repository, issues, and homepage links to extension manifest.
+- Updated documentation with direct links to the GitHub repository and issue tracker.
+- Cleaned up packaging configuration to leverage verified repository metadata.
+
 ## [1.0.0] - 2026-09-12
 
 ### Added
