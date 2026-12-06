@@ -7,15 +7,27 @@ export interface ParseEnvOptions {
   tier?: number;
 }
 
+export interface DetailedEnvParseResult {
+  /** Effective variable map (last definition wins within the same file) */
+  variables: Map<string, EnvVariableDefinition>;
+  /** Earlier definitions that were overridden by a later definition in the same file */
+  duplicates: EnvVariableDefinition[];
+  /** All parsed definitions in file order */
+  allOccurrences: EnvVariableDefinition[];
+}
+
 /**
  * Parses the raw string contents of a .env* file safely without evaluating expressions.
- * Preserves the 0-indexed line number for each variable definition.
+ * Preserves 0-indexed line numbers and records duplicate definitions within the same file.
  */
-export function parseEnvContent(
+export function parseEnvContentDetailed(
   content: string,
   options: ParseEnvOptions = {}
-): Map<string, EnvVariableDefinition> {
-  const result = new Map<string, EnvVariableDefinition>();
+): DetailedEnvParseResult {
+  const variables = new Map<string, EnvVariableDefinition>();
+  const duplicates: EnvVariableDefinition[] = [];
+  const allOccurrences: EnvVariableDefinition[] = [];
+
   const lines = content.split(/\r?\n/);
   const filePath = options.filePath ?? '';
   const fileName = options.fileName ?? '';
@@ -27,56 +39,46 @@ export function parseEnvContent(
     const rawLine = lines[i];
     const trimmed = rawLine.trimStart();
 
-    // Skip empty lines or comment lines
     if (!trimmed || trimmed.startsWith('#')) {
       i++;
       continue;
     }
 
-    // Optional 'export ' prefix (e.g. export KEY=value)
     let lineToParse = trimmed;
     if (lineToParse.startsWith('export ') || lineToParse.startsWith('export\t')) {
       lineToParse = lineToParse.slice(7).trimStart();
     }
 
-    // Find the first '='
     const eqIdx = lineToParse.indexOf('=');
     if (eqIdx === -1) {
-      // Malformed line without '=', skip safely
       i++;
       continue;
     }
 
     const rawKey = lineToParse.slice(0, eqIdx).trim();
-    // Validate key identifier: allows standard letters, numbers, underscores (or hyphens)
     if (!isValidKey(rawKey)) {
       i++;
       continue;
     }
 
     const definitionLine = i;
-    let restOfLine = lineToParse.slice(eqIdx + 1).trimStart();
+    const restOfLine = lineToParse.slice(eqIdx + 1).trimStart();
     let value = '';
 
     if (restOfLine.startsWith('"')) {
-      // Double quoted value (may span multiple lines)
       const parsedQuoted = parseQuotedValue(restOfLine, lines, i, '"');
       value = parsedQuoted.value;
       i = parsedQuoted.nextLineIndex;
     } else if (restOfLine.startsWith("'")) {
-      // Single quoted value (may span multiple lines)
       const parsedQuoted = parseQuotedValue(restOfLine, lines, i, "'");
       value = parsedQuoted.value;
       i = parsedQuoted.nextLineIndex;
     } else {
-      // Unquoted value: ends at inline comment '#' or end of line
       value = parseUnquotedValue(restOfLine);
       i++;
     }
 
-    // Store in result (if variable already exists in same file, earlier or later lines?
-    // In dotenv, later definitions in the same file overwrite earlier ones, but we keep definition line accurate)
-    result.set(rawKey, {
+    const definition: EnvVariableDefinition = {
       key: rawKey,
       value,
       line: definitionLine,
@@ -84,10 +86,34 @@ export function parseEnvContent(
       fileName,
       relativePath,
       tier,
-    });
+      isEmpty: value.length === 0,
+    };
+
+    allOccurrences.push(definition);
+
+    const existing = variables.get(rawKey);
+    if (existing) {
+      duplicates.push(existing);
+    }
+    variables.set(rawKey, definition);
   }
 
-  return result;
+  return {
+    variables,
+    duplicates,
+    allOccurrences,
+  };
+}
+
+/**
+ * Parses the raw string contents of a .env* file safely without evaluating expressions.
+ * Preserves the 0-indexed line number for each variable definition.
+ */
+export function parseEnvContent(
+  content: string,
+  options: ParseEnvOptions = {}
+): Map<string, EnvVariableDefinition> {
+  return parseEnvContentDetailed(content, options).variables;
 }
 
 /**
@@ -107,7 +133,6 @@ function parseUnquotedValue(raw: string): string {
   let commentStart = -1;
   for (let idx = 0; idx < raw.length; idx++) {
     if (raw[idx] === '#') {
-      // Inline comments must be preceded by whitespace (or at the very start)
       if (idx === 0 || /\s/.test(raw[idx - 1])) {
         commentStart = idx;
         break;
@@ -133,18 +158,15 @@ function parseQuotedValue(
   currentLineIndex: number,
   quoteChar: '"' | "'"
 ): QuotedParseResult {
-  // firstLineRest starts with quoteChar
   let content = '';
   let lineIdx = currentLineIndex;
   let remainingOnLine = firstLineRest.slice(1);
-  let closed = false;
 
   while (lineIdx < lines.length) {
     let escaped = false;
     let foundClosing = false;
-    let charIdx = 0;
 
-    for (; charIdx < remainingOnLine.length; charIdx++) {
+    for (let charIdx = 0; charIdx < remainingOnLine.length; charIdx++) {
       const char = remainingOnLine[charIdx];
 
       if (escaped) {
@@ -173,7 +195,6 @@ function parseQuotedValue(
               break;
           }
         } else {
-          // Single quotes: \ escapes ' and \
           if (char === "'" || char === '\\') {
             content += char;
           } else {
@@ -198,11 +219,9 @@ function parseQuotedValue(
     }
 
     if (foundClosing) {
-      closed = true;
       break;
     }
 
-    // Did not find closing quote on this line, prepare for next line
     lineIdx++;
     if (lineIdx < lines.length) {
       content += '\n';

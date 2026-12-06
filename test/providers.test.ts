@@ -13,6 +13,7 @@ describe('providers', () => {
       relativePath: '.env.local',
       tier: 2,
       mtime: 100,
+      isConventionalTemplate: false,
       variables: new Map([
         [
           'DATABASE_URL',
@@ -27,6 +28,8 @@ describe('providers', () => {
           },
         ],
       ]),
+      duplicates: [],
+      allOccurrences: [],
     },
     {
       filePath: '/workspace/.env',
@@ -34,6 +37,7 @@ describe('providers', () => {
       relativePath: '.env',
       tier: 4,
       mtime: 100,
+      isConventionalTemplate: false,
       variables: new Map([
         [
           'DATABASE_URL',
@@ -48,6 +52,8 @@ describe('providers', () => {
           },
         ],
       ]),
+      duplicates: [],
+      allOccurrences: [],
     },
   ];
 

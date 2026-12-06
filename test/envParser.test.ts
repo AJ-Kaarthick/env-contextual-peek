@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parseEnvContent } from '../src/env/envParser';
+import { parseEnvContent, parseEnvContentDetailed } from '../src/env/envParser';
 
 describe('envParser', () => {
   it('parses basic KEY=VALUE pairs', () => {
@@ -155,5 +155,30 @@ BROKEN="unterminated string at end of file`;
   it('returns empty map for empty or whitespace-only content', () => {
     expect(parseEnvContent('').size).toBe(0);
     expect(parseEnvContent('   \n\n\t  \n').size).toBe(0);
+  });
+
+  it('records duplicate definitions within the same file with line numbers', () => {
+    const content = `
+API_KEY=first
+PORT=3000
+API_KEY=second
+API_KEY=third
+`;
+    const detailed = parseEnvContentDetailed(content, { fileName: '.env.local' });
+    expect(detailed.variables.get('API_KEY')?.value).toBe('third');
+    expect(detailed.variables.get('API_KEY')?.line).toBe(4);
+    expect(detailed.duplicates).toHaveLength(2);
+    expect(detailed.duplicates[0].line).toBe(1);
+    expect(detailed.duplicates[0].value).toBe('first');
+    expect(detailed.duplicates[1].line).toBe(3);
+    expect(detailed.duplicates[1].value).toBe('second');
+    expect(detailed.allOccurrences).toHaveLength(4);
+  });
+
+  it('marks empty values with isEmpty flag', () => {
+    const content = `EMPTY=\nNON_EMPTY=val`;
+    const detailed = parseEnvContentDetailed(content);
+    expect(detailed.variables.get('EMPTY')?.isEmpty).toBe(true);
+    expect(detailed.variables.get('NON_EMPTY')?.isEmpty).toBe(false);
   });
 });

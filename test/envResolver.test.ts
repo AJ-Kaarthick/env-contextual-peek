@@ -48,7 +48,10 @@ describe('envResolver', () => {
         relativePath: '.env.local',
         tier: 2,
         mtime: 0,
+        isConventionalTemplate: false,
         variables: new Map(),
+        duplicates: [],
+        allOccurrences: [],
       };
       const fileBase: EnvFile = {
         filePath: '/workspace/.env',
@@ -56,7 +59,10 @@ describe('envResolver', () => {
         relativePath: '.env',
         tier: 4,
         mtime: 0,
+        isConventionalTemplate: false,
         variables: new Map(),
+        duplicates: [],
+        allOccurrences: [],
       };
       expect(compareEnvFiles(fileLocal, fileBase)).toBeLessThan(0);
       expect(compareEnvFiles(fileBase, fileLocal)).toBeGreaterThan(0);
@@ -87,7 +93,10 @@ describe('envResolver', () => {
         relativePath: fileName,
         tier,
         mtime: 100,
+        isConventionalTemplate: false,
         variables: vars,
+        duplicates: [],
+        allOccurrences: [],
       };
     };
 

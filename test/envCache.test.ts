@@ -11,9 +11,12 @@ describe('envCache', () => {
       relativePath: '.env',
       tier: 4,
       mtime: 12345,
+      isConventionalTemplate: false,
       variables: new Map([
         ['API_KEY', { key: 'API_KEY', value: 'secret', line: 0, filePath: '/workspace/.env', fileName: '.env', relativePath: '.env', tier: 4 }]
       ]),
+      duplicates: [],
+      allOccurrences: [],
     };
 
     vi.spyOn(scanner, 'scanWorkspaceEnvFiles').mockResolvedValue([mockFile]);
@@ -39,7 +42,10 @@ describe('envCache', () => {
       relativePath: '.env.local',
       tier: 2,
       mtime: 12345,
+      isConventionalTemplate: false,
       variables: new Map(),
+      duplicates: [],
+      allOccurrences: [],
     };
 
     vi.spyOn(scanner, 'scanWorkspaceEnvFiles').mockResolvedValue([mockFile]);

@@ -1,5 +1,10 @@
 import { describe, it, expect } from 'vitest';
-import { findEnvMatchesOnLine, getEnvMatchAtPosition } from '../src/detection/syntaxDetector';
+import {
+  findEnvMatchesOnLine,
+  getEnvMatchAtPosition,
+  findEnvMatchesInText,
+  getEnvMatchAtPositionInText,
+} from '../src/detection/syntaxDetector';
 
 describe('syntaxDetector', () => {
   describe('findEnvMatchesOnLine', () => {
@@ -83,6 +88,59 @@ describe('syntaxDetector', () => {
       expect(findEnvMatchesOnLine('const p = process.env.;')).toHaveLength(0);
       expect(findEnvMatchesOnLine('const p = process.env[""];')).toHaveLength(0);
       expect(findEnvMatchesOnLine('const p = process.env[123];')).toHaveLength(0);
+      // Dynamic unquoted lookup and mismatched quotes must NOT match
+      expect(findEnvMatchesOnLine('const p = process.env[dynamicKey];')).toHaveLength(0);
+      expect(findEnvMatchesOnLine('const p = process.env["MISMATCH\'];')).toHaveLength(0);
+    });
+
+    it('records accessKind as dot vs bracket', () => {
+      const dot = findEnvMatchesOnLine('const a = process.env.NEXT_PUBLIC_URL;');
+      expect(dot[0].accessKind).toBe('dot');
+      const bracket = findEnvMatchesOnLine('const b = process.env["NEXT_PUBLIC_URL"];');
+      expect(bracket[0].accessKind).toBe('bracket');
+    });
+
+    it('ignores references inside comments, string literals, and non-interpolated templates', () => {
+      expect(findEnvMatchesOnLine('// const x = process.env.IN_COMMENT;')).toHaveLength(0);
+      expect(findEnvMatchesOnLine('/* process.env.IN_BLOCK_COMMENT */')).toHaveLength(0);
+      expect(findEnvMatchesOnLine('const s = "process.env.IN_DOUBLE_STRING";')).toHaveLength(0);
+      expect(findEnvMatchesOnLine("const s = 'process.env.IN_SINGLE_STRING';")).toHaveLength(0);
+      expect(findEnvMatchesOnLine('const t = `process.env.IN_TEMPLATE_TEXT`;')).toHaveLength(0);
+      expect(findEnvMatchesOnLine('const r = /https?:\\/\\//; const k = process.env.AFTER_REGEX;')).toHaveLength(1);
+    });
+
+    it('detects references inside template literal interpolations', () => {
+      const line = 'const url = `https://${process.env.API_HOST}/v1/${import.meta.env.VITE_PATH}`;';
+      const matches = findEnvMatchesOnLine(line);
+      expect(matches).toHaveLength(2);
+      expect(matches[0].key).toBe('API_HOST');
+      expect(matches[1].key).toBe('VITE_PATH');
+    });
+  });
+
+  describe('findEnvMatchesInText (multiline)', () => {
+    it('ignores multiline block comments and multiline strings while keeping accurate line numbers', () => {
+      const code = [
+        '/*',
+        '  process.env.IGNORED_IN_COMMENT',
+        '*/',
+        'const msg = `hello',
+        '  process.env.IGNORED_IN_TEMPLATE',
+        '  ${process.env.REAL_IN_TEMPLATE}',
+        '`;',
+        'const db = process.env.REAL_DB;',
+      ].join('\n');
+
+      const matches = findEnvMatchesInText(code);
+      expect(matches).toHaveLength(2);
+      expect(matches[0].key).toBe('REAL_IN_TEMPLATE');
+      expect(matches[0].startLine).toBe(5);
+      expect(matches[1].key).toBe('REAL_DB');
+      expect(matches[1].startLine).toBe(7);
+
+      const posMatch = getEnvMatchAtPositionInText(code, 7, 25);
+      expect(posMatch?.key).toBe('REAL_DB');
+      expect(getEnvMatchAtPositionInText(code, 1, 10)).toBeUndefined();
     });
   });
 

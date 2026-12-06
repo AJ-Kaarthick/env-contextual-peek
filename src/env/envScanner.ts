@@ -1,8 +1,9 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
 import { EnvFile } from '../types';
-import { parseEnvContent } from './envParser';
+import { parseEnvContentDetailed } from './envParser';
 import { getFilePrecedenceTier } from './envResolver';
+import { isConventionalTemplateFile } from './envClassifier';
 
 export const ENV_GLOB_INCLUDE = '**/.env*';
 export const ENV_GLOB_EXCLUDE = '{**/node_modules/**,**/.git/**,**/dist/**,**/build/**,**/coverage/**,**/.next/**,**/.nuxt/**,**/.cache/**,**/.turbo/**}';
@@ -43,7 +44,7 @@ export async function parseEnvFileUri(uri: vscode.Uri): Promise<EnvFile | null> 
     const relativePath = vscode.workspace.asRelativePath(uri, false);
     const tier = getFilePrecedenceTier(fileName);
 
-    const variables = parseEnvContent(content, {
+    const parsed = parseEnvContentDetailed(content, {
       filePath,
       fileName,
       relativePath,
@@ -56,7 +57,10 @@ export async function parseEnvFileUri(uri: vscode.Uri): Promise<EnvFile | null> 
       relativePath,
       tier,
       mtime: stat.mtime,
-      variables,
+      isConventionalTemplate: isConventionalTemplateFile(fileName),
+      variables: parsed.variables,
+      duplicates: parsed.duplicates,
+      allOccurrences: parsed.allOccurrences,
     };
   } catch {
     // Malformed or unreadable file: return null gracefully without crashing

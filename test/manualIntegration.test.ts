@@ -39,7 +39,10 @@ DATABASE_URL=fake-override-value
     relativePath: '.env',
     tier: 4,
     mtime: 1000,
+    isConventionalTemplate: false,
     variables: envParsed,
+    duplicates: [],
+    allOccurrences: [],
   };
 
   const fileLocal: EnvFile = {
@@ -48,7 +51,10 @@ DATABASE_URL=fake-override-value
     relativePath: '.env.local',
     tier: 2,
     mtime: 2000,
+    isConventionalTemplate: false,
     variables: envLocalParsed,
+    duplicates: [],
+    allOccurrences: [],
   };
 
   const envFiles = [fileBase, fileLocal];
