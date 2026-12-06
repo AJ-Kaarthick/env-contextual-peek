@@ -18,7 +18,12 @@ export async function openDefinition(args?: unknown): Promise<void> {
 
   const { filePath, line } = args as Partial<OpenDefinitionArgs>;
 
-  if (typeof filePath !== 'string' || typeof line !== 'number' || isNaN(line) || line < 0) {
+  if (
+    typeof filePath !== 'string' ||
+    typeof line !== 'number' ||
+    !Number.isInteger(line) ||
+    line < 0
+  ) {
     return;
   }
 
@@ -49,7 +54,7 @@ export async function openDefinition(args?: unknown): Promise<void> {
     });
 
     editor.revealRange(new vscode.Range(position, position), vscode.TextEditorRevealType.InCenter);
-  } catch (error) {
+  } catch {
     vscode.window.showErrorMessage(`Unable to open environment file: ${baseName}`);
   }
 }

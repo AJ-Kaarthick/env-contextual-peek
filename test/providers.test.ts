@@ -3,14 +3,34 @@ import * as vscode from 'vscode';
 import { EnvHoverProvider } from '../src/providers/envHoverProvider';
 import { EnvDefinitionProvider } from '../src/providers/envDefinitionProvider';
 import { EnvCache } from '../src/env/envCache';
-import { EnvFile } from '../src/types';
+import { EnvironmentContext, EnvFile } from '../src/types';
 
 describe('providers', () => {
+  const baseContext: EnvironmentContext = {
+    projectId: '/workspace',
+    workspaceRoot: '/workspace',
+    packageRoot: '/workspace',
+    projectName: 'web',
+    framework: 'nextjs',
+    resolutionReadiness: 'ready',
+    viteRoot: null,
+    viteRootCertainty: 'unknown',
+    mode: 'development',
+    modeCertainty: 'inferred',
+    runProfiles: [],
+    contextSource: 'script_inferred',
+    detectionNotes: [],
+    envDir: '/workspace',
+    envDirCertainty: 'confirmed',
+    envPrefix: { prefixes: ['VITE_'], certainty: 'inferred', isInvalidEmpty: false, source: 'default' },
+  };
+
   const mockEnvFiles: EnvFile[] = [
     {
       filePath: '/workspace/.env.local',
       fileName: '.env.local',
       relativePath: '.env.local',
+      projectRoot: '/workspace',
       tier: 2,
       mtime: 100,
       isConventionalTemplate: false,
@@ -35,6 +55,7 @@ describe('providers', () => {
       filePath: '/workspace/.env',
       fileName: '.env',
       relativePath: '.env',
+      projectRoot: '/workspace',
       tier: 4,
       mtime: 100,
       isConventionalTemplate: false,
@@ -57,37 +78,45 @@ describe('providers', () => {
     },
   ];
 
-  const mockCache = {
-    getEnvFiles: vi.fn().mockResolvedValue(mockEnvFiles),
-  } as unknown as EnvCache;
-
-  const createMockDocument = (lineContent: string) =>
+  const makeCache = (ctx: EnvironmentContext = baseContext, files: EnvFile[] = mockEnvFiles) =>
     ({
-      lineAt: (line: number) => ({ text: lineContent }),
-    } as vscode.TextDocument);
+      getProjectForDocument: vi.fn().mockResolvedValue({ context: ctx, envFiles: files }),
+    } as unknown as EnvCache);
+
+  const createMockDocument = (lineContent: string, fsPath = '/workspace/src/app.ts') =>
+    ({
+      uri: vscode.Uri.file(fsPath),
+      getText: () => lineContent,
+      lineAt: (_line: number) => ({ text: lineContent }),
+    } as unknown as vscode.TextDocument);
 
   describe('EnvHoverProvider', () => {
-    it('returns formatted hover for configured variable with masked value', async () => {
-      const provider = new EnvHoverProvider(mockCache);
+    it('returns formatted hover with context, masked value, restricted isTrusted, and precedence', async () => {
+      const provider = new EnvHoverProvider(makeCache());
       const doc = createMockDocument('const db = process.env.DATABASE_URL;');
-      // Position cursor on 'DATABASE_URL' (character 25)
       const position = new vscode.Position(0, 25);
 
       const hover = await provider.provideHover(doc, position);
       expect(hover).toBeDefined();
       expect(hover).not.toBeNull();
 
-      const content = (hover?.contents as unknown as vscode.MarkdownString).value;
-      expect(content).toContain('### DATABASE_URL');
-      expect(content).toContain('Configured ✓');
-      expect(content).toContain('**Source:** `.env.local`');
+      const md = hover?.contents as unknown as vscode.MarkdownString;
+      expect(md.isTrusted).toEqual({
+        enabledCommands: ['envContextualPeek.openDefinition', 'envContextualPeek.selectContext'],
+      });
+
+      const content = md.value;
+      expect(content).toContain('### DATABASE\\_URL');
+      expect(content).toContain('File-defined ✓');
+      expect(content).toContain('**Source:** `.env.local` (line 5)');
       expect(content).toContain('**Value:** `••••••••` 🔒');
-      expect(content).toContain('**Also defined in:** `.env`');
+      expect(content).toContain('**Overrides:** `.env`');
       expect(content).toContain('command:envContextualPeek.openDefinition?');
+      expect(content).not.toContain('postgres://localhost:5432/db');
     });
 
     it('returns not configured hover for missing variable', async () => {
-      const provider = new EnvHoverProvider(mockCache);
+      const provider = new EnvHoverProvider(makeCache());
       const doc = createMockDocument('const missing = process.env.UNKNOWN_SECRET;');
       const position = new vscode.Position(0, 30);
 
@@ -95,24 +124,45 @@ describe('providers', () => {
       expect(hover).toBeDefined();
 
       const content = (hover?.contents as unknown as vscode.MarkdownString).value;
-      expect(content).toContain('### UNKNOWN_SECRET');
-      expect(content).toContain('Not configured ⚠');
-      expect(content).toContain('No matching definition found in workspace `.env*` files.');
+      expect(content).toContain('### UNKNOWN\\_SECRET');
+      expect(content).toContain('Not defined in participating `.env*` files ⚠');
     });
 
-    it('returns null when cursor is not over an env variable', async () => {
-      const provider = new EnvHoverProvider(mockCache);
-      const doc = createMockDocument('const a = 123;');
-      const position = new vscode.Position(0, 2);
+    it('shows candidate-only warning without Configured ✓ for plain Node project with no loader', async () => {
+      const noLoaderCtx: EnvironmentContext = {
+        ...baseContext,
+        framework: 'generic',
+        mode: null,
+        contextSource: 'unknown',
+        resolutionReadiness: 'unresolved_no_loader',
+      };
+      const provider = new EnvHoverProvider(makeCache(noLoaderCtx));
+      const doc = createMockDocument('const db = process.env.DATABASE_URL;');
+      const hover = await provider.provideHover(doc, new vscode.Position(0, 25));
+      const content = (hover?.contents as unknown as vscode.MarkdownString).value;
 
-      const hover = await provider.provideHover(doc, position);
-      expect(hover).toBeNull();
+      expect(content).toContain('No automatic `.env` loader detected ⚠');
+      expect(content).not.toContain('Configured ✓');
+      expect(content).not.toContain('File-defined ✓');
+      expect(content).toContain('Candidate files (not confirmed loaded)');
+      expect(content).toContain('command:envContextualPeek.selectContext');
+    });
+
+    it('returns null when cursor is not over an env variable or is inside a comment', async () => {
+      const provider = new EnvHoverProvider(makeCache());
+      expect(await provider.provideHover(createMockDocument('const a = 123;'), new vscode.Position(0, 2))).toBeNull();
+      expect(
+        await provider.provideHover(
+          createMockDocument('// process.env.DATABASE_URL'),
+          new vscode.Position(0, 18)
+        )
+      ).toBeNull();
     });
   });
 
   describe('EnvDefinitionProvider', () => {
     it('returns target location at the correct line in .env file', async () => {
-      const provider = new EnvDefinitionProvider(mockCache);
+      const provider = new EnvDefinitionProvider(makeCache());
       const doc = createMockDocument('const db = process.env.DATABASE_URL;');
       const position = new vscode.Position(0, 25);
 
@@ -122,13 +172,20 @@ describe('providers', () => {
       expect(location.range.start.line).toBe(4);
     });
 
-    it('returns null for unconfigured variable', async () => {
-      const provider = new EnvDefinitionProvider(mockCache);
+    it('returns null for unconfigured variable or unresolved context', async () => {
+      const provider = new EnvDefinitionProvider(makeCache());
       const doc = createMockDocument('const x = process.env.UNCONFIGURED;');
-      const position = new vscode.Position(0, 25);
+      expect(await provider.provideDefinition(doc, new vscode.Position(0, 25))).toBeNull();
 
-      const location = await provider.provideDefinition(doc, position);
-      expect(location).toBeNull();
+      const unresolvedProvider = new EnvDefinitionProvider(
+        makeCache({ ...baseContext, resolutionReadiness: 'unresolved_ambiguity' })
+      );
+      expect(
+        await unresolvedProvider.provideDefinition(
+          createMockDocument('const db = process.env.DATABASE_URL;'),
+          new vscode.Position(0, 25)
+        )
+      ).toBeNull();
     });
   });
 });

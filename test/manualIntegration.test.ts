@@ -5,7 +5,7 @@ import { resolveEnvVariable, MASKED_VALUE } from '../src/env/envResolver';
 import { getEnvMatchAtPosition, findEnvMatchesOnLine } from '../src/detection/syntaxDetector';
 import { EnvHoverProvider } from '../src/providers/envHoverProvider';
 import { EnvDefinitionProvider } from '../src/providers/envDefinitionProvider';
-import { EnvFile } from '../src/types';
+import { EnvironmentContext, EnvFile } from '../src/types';
 import { EnvCache } from '../src/env/envCache';
 
 describe('Manual Test Scenario Verification', () => {
@@ -130,65 +130,83 @@ DATABASE_URL=fake-override-value
     expect(resolved.otherDefinitions).toHaveLength(0);
   });
 
+  const testContext: EnvironmentContext = {
+    projectId: '/workspace',
+    workspaceRoot: '/workspace',
+    packageRoot: '/workspace',
+    projectName: 'manual-app',
+    framework: 'nextjs',
+    resolutionReadiness: 'ready',
+    viteRoot: null,
+    viteRootCertainty: 'unknown',
+    mode: 'development',
+    modeCertainty: 'inferred',
+    runProfiles: [],
+    contextSource: 'script_inferred',
+    detectionNotes: [],
+    envDir: '/workspace',
+    envDirCertainty: 'confirmed',
+    envPrefix: { prefixes: ['VITE_'], certainty: 'inferred', isInvalidEmpty: false, source: 'default' },
+  };
+
   it('verifies hover provider formatting for all sample cases', async () => {
     const mockCache = {
-      getEnvFiles: async () => envFiles,
+      getProjectForDocument: async () => ({ context: testContext, envFiles }),
     } as unknown as EnvCache;
 
     const hoverProvider = new EnvHoverProvider(mockCache);
 
     // 1. Hover on DATABASE_URL
-    const doc0 = { lineAt: () => ({ text: sourceLines[0] }) } as any;
+    const doc0 = { uri: vscode.Uri.file('/workspace/src/index.ts'), getText: () => sourceLines[0], lineAt: () => ({ text: sourceLines[0] }) } as any;
     const hover0 = await hoverProvider.provideHover(doc0, new vscode.Position(0, 25));
     const md0 = (hover0?.contents as unknown as vscode.MarkdownString).value;
-    expect(md0).toContain('### DATABASE_URL');
-    expect(md0).toContain('Configured ✓');
+    expect(md0).toContain('### DATABASE\\_URL');
+    expect(md0).toContain('File-defined ✓');
     expect(md0).toContain('**Source:** `.env.local`');
     expect(md0).toContain('**Value:** `••••••••` 🔒');
-    expect(md0).toContain('**Also defined in:** `.env`');
+    expect(md0).toContain('**Overrides:** `.env`');
     expect(md0).toContain('command:envContextualPeek.openDefinition?');
 
     // 2. Hover on API_KEY
-    const doc1 = { lineAt: () => ({ text: sourceLines[1] }) } as any;
+    const doc1 = { uri: vscode.Uri.file('/workspace/src/index.ts'), getText: () => sourceLines[1], lineAt: () => ({ text: sourceLines[1] }) } as any;
     const hover1 = await hoverProvider.provideHover(doc1, new vscode.Position(0, 26));
     const md1 = (hover1?.contents as unknown as vscode.MarkdownString).value;
-    expect(md1).toContain('### API_KEY');
-    expect(md1).toContain('Configured ✓');
+    expect(md1).toContain('### API\\_KEY');
+    expect(md1).toContain('File-defined ✓');
     expect(md1).toContain('**Source:** `.env`');
     expect(md1).toContain('**Value:** `••••••••` 🔒');
 
     // 3. Hover on VITE_API_URL
-    const doc2 = { lineAt: () => ({ text: sourceLines[2] }) } as any;
+    const doc2 = { uri: vscode.Uri.file('/workspace/src/index.ts'), getText: () => sourceLines[2], lineAt: () => ({ text: sourceLines[2] }) } as any;
     const hover2 = await hoverProvider.provideHover(doc2, new vscode.Position(0, 30));
     const md2 = (hover2?.contents as unknown as vscode.MarkdownString).value;
-    expect(md2).toContain('### VITE_API_URL');
-    expect(md2).toContain('Configured ✓');
+    expect(md2).toContain('### VITE\\_API\\_URL');
+    expect(md2).toContain('File-defined ✓');
     expect(md2).toContain('**Source:** `.env.local`');
 
     // 4. Hover on NOT_DEFINED
-    const doc3 = { lineAt: () => ({ text: sourceLines[3] }) } as any;
+    const doc3 = { uri: vscode.Uri.file('/workspace/src/index.ts'), getText: () => sourceLines[3], lineAt: () => ({ text: sourceLines[3] }) } as any;
     const hover3 = await hoverProvider.provideHover(doc3, new vscode.Position(0, 30));
     const md3 = (hover3?.contents as unknown as vscode.MarkdownString).value;
-    expect(md3).toContain('### NOT_DEFINED');
-    expect(md3).toContain('Not configured ⚠');
-    expect(md3).toContain('No matching definition found in workspace `.env*` files.');
+    expect(md3).toContain('### NOT\\_DEFINED');
+    expect(md3).toContain('Not defined in participating `.env*` files ⚠');
   });
 
   it('verifies definition provider navigation to exact line', async () => {
     const mockCache = {
-      getEnvFiles: async () => envFiles,
+      getProjectForDocument: async () => ({ context: testContext, envFiles }),
     } as unknown as EnvCache;
 
     const defProvider = new EnvDefinitionProvider(mockCache);
 
     // Definition for DATABASE_URL points to .env.local line 1
-    const doc0 = { lineAt: () => ({ text: sourceLines[0] }) } as any;
+    const doc0 = { uri: vscode.Uri.file('/workspace/src/index.ts'), getText: () => sourceLines[0], lineAt: () => ({ text: sourceLines[0] }) } as any;
     const loc0 = (await defProvider.provideDefinition(doc0, new vscode.Position(0, 25))) as vscode.Location;
     expect(loc0.uri.fsPath).toBe('/workspace/.env.local');
     expect(loc0.range.start.line).toBe(1);
 
     // Definition for API_KEY points to .env line 1
-    const doc1 = { lineAt: () => ({ text: sourceLines[1] }) } as any;
+    const doc1 = { uri: vscode.Uri.file('/workspace/src/index.ts'), getText: () => sourceLines[1], lineAt: () => ({ text: sourceLines[1] }) } as any;
     const loc1 = (await defProvider.provideDefinition(doc1, new vscode.Position(0, 26))) as vscode.Location;
     expect(loc1.uri.fsPath).toBe('/workspace/.env');
     expect(loc1.range.start.line).toBe(1);
