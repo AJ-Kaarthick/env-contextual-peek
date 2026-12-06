@@ -214,6 +214,10 @@ export enum ProgressLocation {
   Window = 10,
 }
 
+export class RelativePattern {
+  constructor(public base: any, public pattern: string) {}
+}
+
 export enum TextEditorRevealType {
   Default = 0,
   InCenter = 1,

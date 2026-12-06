@@ -1,8 +1,8 @@
 {
   "name": "env-contextual-peek",
   "displayName": ".env Contextual Peek",
-  "description": "Peek at .env variables directly from your code without leaving the editor.",
-  "version": "1.0.1",
+  "description": "Framework-aware environment intelligence for Vite, Next.js, Node.js, and dotenv — peek, navigate, audit contracts, and catch client exposure risks safely.",
+  "version": "1.1.0",
   "publisher": "ajkaarthick",
   "license": "MIT",
   "repository": {
@@ -26,8 +26,11 @@
     "environment",
     "process.env",
     "vite",
+    "nextjs",
     "hover",
-    "peek"
+    "peek",
+    "monorepo",
+    "security"
   ],
   "main": "./dist/extension.js",
   "activationEvents": [
@@ -46,6 +49,14 @@
       {
         "command": "envContextualPeek.refresh",
         "title": ".env Contextual Peek: Refresh Environment Variables"
+      },
+      {
+        "command": "envContextualPeek.selectContext",
+        "title": ".env Contextual Peek: Select Environment Context"
+      },
+      {
+        "command": "envContextualPeek.runContractAudit",
+        "title": ".env Contextual Peek: Run Environment Contract Audit"
       }
     ],
     "configuration": {

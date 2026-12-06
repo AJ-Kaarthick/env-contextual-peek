@@ -1,156 +1,173 @@
 # .env Contextual Peek
 
-[![Version](https://img.shields.io/badge/version-1.0.1-blue.svg)](https://github.com/AJ-Kaarthick/env-contextual-peek)
+[![Version](https://img.shields.io/badge/version-1.1.0-blue.svg)](https://github.com/AJ-Kaarthick/env-contextual-peek)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://github.com/AJ-Kaarthick/env-contextual-peek/blob/main/LICENSE)
 [![GitHub](https://img.shields.io/badge/GitHub-Repository-181717.svg?logo=github)](https://github.com/AJ-Kaarthick/env-contextual-peek)
 
-**Peek at environment variables directly from your code without leaving the editor.**
+**Framework-aware environment intelligence for JavaScript and TypeScript — inspect `.env` provenance, framework precedence, contract completeness, and client-exposure risks directly from your editor.**
 
-`.env Contextual Peek` is a lightweight, privacy-focused VS Code extension that lets you inspect environment variable references (`process.env.DATABASE_URL`, `import.meta.env.VITE_API_URL`, etc.) inline. It reveals configuration status, source file location, and masked values at a glance, eliminating the friction of switching between source files and `.env` files.
-
----
-
-## The Problem
-
-When working with modern web and Node.js applications, developers constantly reference environment variables:
-- *"Did I define `STRIPE_WEBHOOK_SECRET` in `.env.local` or `.env`?"*
-- *"Is this variable missing in my local environment?"*
-- *"Where was this variable defined, and what line is it on?"*
-
-Checking these questions usually requires hunting down `.env` files, opening them, searching for the key, and switching back. `.env Contextual Peek` brings this information directly to your cursor with zero context switching.
+`.env Contextual Peek` operates 100% locally using static analysis. It helps developers answer:
+- Which `.env*` files participate in *this* app inside a monorepo or multi-root workspace?
+- Which file definition wins under Vite, Next.js, Node.js `--env-file`, or `dotenv`?
+- Is the current context inferred from a script, manually selected, or unresolved across multiple scripts?
+- Does this variable match the project's `.env.example` contract?
+- Could referencing this variable expose a value to browser-side JavaScript bundles?
 
 ---
 
 ## Example Hover Preview
 
-### Configured Variable
+### Configured (File-Defined) Variable
 
-Hovering over `process.env.DATABASE_URL`:
+Hovering over `process.env.DATABASE_URL` in a Next.js app (`development` mode):
 
 ```markdown
 ### DATABASE_URL
 
-Configured ✓
-**Source:** `.env.local`
+**Context:** @repo/web — Next.js · development — inferred from script
+File-defined ✓ (external OS/CI process.env values take precedence at runtime)
+**Source:** `.env.local` (line 5)
 **Value:** `••••••••` 🔒
-**Also defined in:** `.env`
+**Overrides:** `.env`
+**Precedence:** Next.js (development): process.env > .env.development.local > .env.local > .env.development > .env
 
 Open definition
 ```
 
-### Missing / Unconfigured Variable
+### Plain Node.js Without an Explicit Loader
 
-Hovering over `process.env.UNSET_TOKEN`:
+Node.js does **not** load `.env` files automatically. When no `--env-file` or `dotenv` loader is detected, `.env Contextual Peek` refuses to claim a variable is configured:
 
 ```markdown
-### UNSET_TOKEN
+### DATABASE_URL
 
-Not configured ⚠
-No matching definition found in workspace `.env*` files.
+**Context:** plain-node — Generic — no loader detected
+No automatic .env loader detected ⚠
+Plain Node.js does not automatically load .env files.
+**Candidate files (not confirmed loaded):** `.env`
+**Value:** `••••••••` 🔒
+
+Select Environment Context
 ```
 
 ---
 
-## Features
+## Supported Frameworks, Modes & Precedence
 
-- **Contextual Hover:** Instantly inspect configuration status, source `.env` file, and masked value.
-- **Go to Definition (`F12` / `Cmd+Click`):** Jump directly from your code reference to the exact line in the corresponding `.env` file.
-- **One-Click Navigation:** Click `Open definition` in the hover card to center the file and line in your editor.
-- **Masked by Default:** Values are always masked (`••••••••`) to protect secrets from shoulder surfing or screen sharing.
-- **Multiple File Tracking:** If a variable is defined in multiple files, the extension displays the winning file and lists alternative sources.
-- **Instant Caching & Live Sync:** File watchers detect file changes, creations, and deletions in real-time.
-- **Zero Telemetry & 100% Offline:** Operates entirely on your local machine. No external network requests, analytics, or background telemetry.
+`.env Contextual Peek` performs **static analysis** of `package.json`, framework configs, and workspace files. It never claims to read your live running process or external shell/CI environment variables.
+
+### 1. Vite
+- **Participating Files (Highest to Lowest):**
+  1. *(External)* Pre-existing OS/process environment variables *(cannot be inspected statically)*
+  2. `.env.[mode].local`
+  3. `.env.[mode]`
+  4. `.env.local`
+  5. `.env`
+- **Root & `envDir` Separation:** Separates `viteRoot` from `packageRoot`. Static literal `root` and `envDir` values in `vite.config.*` (and positional CLI root args) are resolved against the selected run profile's static working directory, and relative `envDir` resolves against `viteRoot`. Setting `envDir: false` disables `.env` loading.
+- **`NODE_ENV` vs Mode:** Kept distinct in UI and file resolution.
+
+### 2. Next.js
+- **Participating Files (Highest to Lowest):**
+  1. *(External)* `process.env` *(cannot be inspected statically)*
+  2. `.env.$(NODE_ENV).local`
+  3. `.env.local` *(**excluded** when `NODE_ENV=test`)*
+  4. `.env.$(NODE_ENV)`
+  5. `.env`
+- **Project Root Only:** `.env*` files inside `src/` do not participate.
+- **Valid Test Mode Evidence:** Recognizes `test` mode only from explicit `NODE_ENV=test` scripts, static test runner configs setting `NODE_ENV=test`, conservative static `@next/env` `loadEnvConfig(projectDir)` setup calls, or manual selection (`next test` is not a valid Next.js CLI command and is rejected).
+
+### 3. Node.js Native (`--env-file` / `--env-file-if-exists`)
+- **Explicit Loading Only:** Plain Node projects do not auto-load `.env`.
+- **Precedence:** Existing `process.env` > subsequent `--env-file*` arguments > earlier `--env-file*` arguments.
+- **Script Isolation:** Paths resolve relative to each script's static working directory. Unrelated scripts are never merged.
+
+### 4. `dotenv`
+- **Invocation-Specific Recognition:**
+  - Preload (`node -r dotenv/config`, `import 'dotenv/config'`): honors `DOTENV_CONFIG_PATH` / `DOTENV_CONFIG_OVERRIDE` when statically present.
+  - `dotenv` CLI: honors `DOTENV_PATH` / `DOTENV_OVERRIDE` and `-e` / `-o` flags.
+  - Programmatic (`dotenv.config({ path, override })`): first path wins by default (`override: false`); later path wins when `override: true`.
+  - Custom `processEnv` (`dotenv.config({ processEnv: customObj })`): marked unsupported for ordinary `process.env` resolution.
+- **`dotenv-expand`:** Not executed; variable expansion syntax is displayed literally.
+
+---
+
+## Explicit vs. Inferred vs. Unresolved Contexts
+
+- **No Silent `development` Default on Ambiguity:** If `package.json` defines multiple distinct modes or loader scripts (e.g., `vite` dev vs `vite build`, `next dev` vs `next build`, or multiple `--env-file` scripts), the context remains **unresolved** until you pick one in **`.env Contextual Peek: Select Environment Context`**.
+- **Inferred Script Context:** When a single unambiguous script (or a user-selected script) is active, only what that script statically establishes is inferred and labeled as static inference, not live runtime state.
+- **Manually Assumed Convention:** You may explicitly opt into `Conventional dotenv-style (.env.local > .env) [Assumed Convention]`, which is clearly labeled as a manually assumed convention rather than confirmed runtime behaviour.
+- **Unsupported Dynamic Configs:** Dynamically computed `vite.config.*` / `next.config.*` functions, shell `cd` / `$VAR` expansions, workspace launchers (`turbo`, `nx`, `pnpm --filter`), and unreached `dotenv.config()` files are surfaced as `unknown` or candidate-only rather than guessed.
+
+---
+
+## Runtime Sources vs. Templates & Contract Audit
+
+- **Template Separation:** `.env.example`, `.env.sample`, `.env.template`, `.env.dist`, and `.env.schema` are treated as **contract templates**, excluded from runtime resolution and completions by default. (If a Node `--env-file` or `dotenv` loader explicitly targets `.env.example`, it participates as a runtime source for that loader while retaining its template role.)
+- **Environment Contract Audit (`.env Contextual Peek: Run Environment Contract Audit`):**
+  - Performs a bounded, cancellable scan of JS/TS source files within the selected project root (excluding `node_modules`, `.git`, `dist`, `build`, `coverage`, `.next`, etc., capped at 2,000 files / 1 MB per file).
+  - Reports via native VS Code Problems diagnostics and an Output channel (with **zero raw values**):
+    1. Source references missing from the selected template *(may still be supplied via CI/shell/runtime secrets)*.
+    2. Template variables with no static source references *(may be consumed dynamically or externally)*.
+    3. Duplicate definitions within the same `.env*` file.
+    4. Empty definitions (`KEY=`) in participating runtime files.
+    5. Shadowed definitions across participating files under the active profile.
+  - **Safe Quick Fix:** Offers `Add 'KEY=' placeholder` to insert an empty key into the selected template without ever copying secret values.
+
+---
+
+## Client Exposure Intelligence
+
+- **Vite:** Flags `import.meta.env.<KEY>` matching `VITE_` or statically configured `envPrefix`. Empty `envPrefix: ''` is flagged as an invalid Vite configuration; dynamic `envPrefix` is marked `unknown`.
+- **Next.js:** Flags direct static dot accesses (`process.env.NEXT_PUBLIC_*`) as build-time client-inline candidates (bracket/dynamic accesses are noted as not guaranteed to inline), and inspects literal `next.config.*` `env` keys regardless of prefix. Static analysis cannot determine exact client vs. server chunk reachability.
+- **Sensitive-Name Warnings:** Variables exposed to client bundles whose names match sensitive patterns (`SECRET`, `PASSWORD`, `PRIVATE_KEY`, `API_KEY`, `DATABASE_URL`, etc.) receive a name-pattern heuristic warning. This is **not** proof that the value is an actual secret.
+
+---
+
+## Monorepo & Multi-Root Project Isolation
+
+- Discovers application contexts per workspace folder while avoiding false boundaries on shared libraries (such as `packages/shared` with no framework, loader scripts, or `.env*` files).
+- Sibling applications (`apps/web`, `apps/api`) maintain independent caches, precedence rules, hovers, definitions, and completions.
 
 ---
 
 ## Supported Syntax
 
-The extension recognizes standard JavaScript and TypeScript patterns across `.js`, `.ts`, `.jsx`, and `.tsx` files:
-
-### Node.js / CommonJS / ES Modules
-- `process.env.VARIABLE_NAME`
-- `process.env["VARIABLE_NAME"]`
-- `process.env['VARIABLE_NAME']`
-
-### Vite / Modern Bundlers
-- `import.meta.env.VARIABLE_NAME`
-- `import.meta.env["VARIABLE_NAME"]`
-- `import.meta.env['VARIABLE_NAME']`
+Recognized across `.js`, `.ts`, `.jsx`, `.tsx` (ignoring comments, string literals, regex literals, non-interpolated template text, and unquoted dynamic lookups `process.env[varName]`):
+- `process.env.VARIABLE_NAME`, `process.env["VARIABLE_NAME"]`, `process.env['VARIABLE_NAME']`
+- `import.meta.env.VARIABLE_NAME`, `import.meta.env["VARIABLE_NAME"]`, `import.meta.env['VARIABLE_NAME']`
 
 ---
 
-## Supported Environment Files
+## Commands & Configuration
 
-The extension searches within the open workspace for standard `.env*` files, including:
+### Commands
+- **`.env Contextual Peek: Select Environment Context`** (`envContextualPeek.selectContext`)
+- **`.env Contextual Peek: Run Environment Contract Audit`** (`envContextualPeek.runContractAudit`)
+- **`.env Contextual Peek: Open Environment File`** (`envContextualPeek.openEnvFile`)
+- **`.env Contextual Peek: Refresh Environment Variables`** (`envContextualPeek.refresh`)
 
-- `.env`
-- `.env.local`
-- `.env.development`
-- `.env.production`
-- `.env.test`
-- `.env.development.local`
-- `.env.production.local`
-- `.env.test.local`
-- Any custom workspace `.env*` file
+### Configuration
 
-> Build outputs, dependency directories, and caches (`node_modules`, `.git`, `dist`, `build`, `coverage`, `.next`, `.nuxt`, `.turbo`, `.cache`) are automatically excluded.
-
----
-
-## Resolution Precedence
-
-When a variable is defined across multiple `.env*` files in the workspace, `.env Contextual Peek` resolves the primary definition using a predictable, filename-based **resolution precedence**:
-
-| Priority | Pattern | Examples |
-|---|---|---|
-| **Tier 1** | `.env.<mode>.local` | `.env.development.local`, `.env.test.local`, `.env.production.local` |
-| **Tier 2** | `.env.local` | `.env.local` |
-| **Tier 3** | `.env.<mode>` | `.env.development`, `.env.test`, `.env.production`, `.env.staging` |
-| **Tier 4** | `.env` | `.env` |
-| **Tier 5** | `.env.example*` / templates | `.env.example`, `.env.sample`, `.env.template` |
-| **Tier 6** | Other variants | `.env.custom.backup` |
-
-*Ties between files in the same tier are broken deterministically by alphabetical order.*
-
-> **Important Distinction:** This precedence strategy is an internal **resolution order** used by the extension to determine which file to highlight and jump to in the editor. The extension does **not** attempt to replicate runtime framework loading rules (e.g. Next.js, Vite, or NestJS runtime modes), because the active runtime mode is not known statically in the editor.
+| Setting | Type | Default | Description |
+|---|---|---|---|
+| `envContextualPeek.showValues` | `boolean` | `false` | Unmasks values in hovers. **Warning:** Enabling this may expose sensitive secrets in your editor UI. |
 
 ---
 
 ## Security & Privacy
 
-Security and data privacy are core design principles:
-
-- **Masked Values:** All values are masked by default (`••••••••`).
-- **Strict URI & Command Security:** Hover navigation links use validated internal commands. File paths are verified to exist within the workspace and strictly validated to be `.env` files before opening.
-- **Safe Parsing:** The custom parser extracts keys and raw values safely. It **never** executes shell syntax (`$(...)`, backticks) and **never** evaluates arbitrary code.
-- **Zero Telemetry:** The extension contains zero tracking code, zero analytics, and makes zero network requests. No secret values ever leave your local machine or are written to external logs.
-
----
-
-## Configuration
-
-| Setting | Type | Default | Description |
-|---|---|---|---|
-| `envContextualPeek.showValues` | `boolean` | `false` | When enabled, unmasks and displays environment variable values directly in hovers. **Warning:** Enabling this may expose sensitive secrets in your editor UI during screen shares. |
-
----
-
-## Commands
-
-Access these commands from the Command Palette (`Ctrl+Shift+P` / `Cmd+Shift+P`):
-
-- **`.env Contextual Peek: Open Environment File`** (`envContextualPeek.openEnvFile`):  
-  Shows a QuickPick menu listing all discovered workspace `.env*` files with their variable counts and allows you to jump directly to any file.
-
-- **`.env Contextual Peek: Refresh Environment Variables`** (`envContextualPeek.refresh`):  
-  Forces a complete re-scan and re-index of all workspace environment files.
+- **Masked by Default:** Hover values render as `••••••••` unless `envContextualPeek.showValues` is enabled.
+- **Zero Secret Leakage:** Raw values are never emitted in diagnostics, completion items, audit summaries, or logs.
+- **No Code Execution:** Never executes `vite.config.*`, `next.config.*`, project JS/TS files, or `.env` shell syntax.
+- **Never Reads Host Process Env:** Never reads the VS Code extension host's `process.env`.
+- **100% Offline & Zero Telemetry:** Zero analytics, zero telemetry, zero external network requests.
 
 ---
 
 ## Limitations
 
-- **JavaScript / TypeScript Focused:** Version 1.0 focuses on JS/TS syntax (`process.env` and `import.meta.env`). Other languages (Python `os.environ`, Rust, Go, etc.) are not covered in v1.
-- **Static Resolution Only:** The extension performs static inspection of workspace files. It does not inspect machine-level environment variables (e.g. `export FOO=bar` in your terminal shell or system daemon).
+- **Static Workspace Analysis Only:** Cannot read OS/shell/CI environment variables or evaluate dynamically computed JS configs.
+- **JavaScript / TypeScript Scope:** Does not support Python, Go, Rust, or aliased/destructured env objects (`const env = process.env; env.FOO`).
 
 ---
 
