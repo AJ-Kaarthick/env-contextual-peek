@@ -512,7 +512,7 @@ describe('Automatic Environment Contract Auditing & Three-Tier Checks', () => {
         scripts: { dev: 'vite' },
       }),
       '/ws/.env.example': 'VITE_A=\n',
-      '/ws/.env.staging.example': 'VITE_A=\nVITE_B=\n',
+      '/ws/.env.staging.example': 'VITE_A=\nVITE_B=\nDUP_UNSELECTED=1\nDUP_UNSELECTED=2\n',
       '/ws/.env': 'VITE_EMPTY=\n',
       '/ws/src/app.ts': 'console.log(import.meta.env.VITE_A, import.meta.env.VITE_B);\n',
     });
@@ -531,9 +531,11 @@ describe('Automatic Environment Contract Auditing & Three-Tier Checks', () => {
     await cache.refresh();
     await waitForCondition(() => getDiags(collection, '/ws/.env').length > 0);
 
-    // Tier 1 structural check ran on .env, while Tier 2 template checks skipped (ambiguous 2 templates)
+    // Tier 1 structural checks ran on .env AND unselected templates, while Tier 2 template checks skipped (ambiguous 2 templates)
     expect(getDiags(collection, '/ws/src/app.ts')).toHaveLength(0);
     expect(getDiags(collection, '/ws/.env')[0].code).toBe('empty_definition');
+    expect(getDiags(collection, '/ws/.env.staging.example').some((d) => d.code === 'duplicate_in_file')).toBe(true);
+    expect(getDiags(collection, '/ws/.env.staging.example').some((d) => d.code === 'empty_definition')).toBe(false);
 
     // Selecting .env.example persists per project and reports VITE_B missing
     await cache.setProjectOverride('/ws', { selectedTemplatePath: '/ws/.env.example' });

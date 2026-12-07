@@ -9,6 +9,7 @@ import {
 } from '../types';
 import { ENV_GLOB_EXCLUDE, isExcludedPath } from '../env/envScanner';
 import { getParticipatingEnvFilesForContext } from '../env/envResolver';
+import { isPathInside } from '../context/projectDetector';
 import { findEnvMatchesInText } from '../detection/syntaxDetector';
 
 export const MAX_AUDIT_SOURCE_FILES = 2000;
@@ -84,11 +85,39 @@ export function decodeMissingTemplateCode(
   return { key, templatePath };
 }
 
+function buildSourceExcludeGlob(packageRoot: string, excludedChildRoots?: string[]): string {
+  const baseEntries = ENV_GLOB_EXCLUDE.startsWith('{') && ENV_GLOB_EXCLUDE.endsWith('}')
+    ? ENV_GLOB_EXCLUDE.slice(1, -1).split(',')
+    : [ENV_GLOB_EXCLUDE];
+  const entries = new Set<string>(baseEntries);
+
+  if (excludedChildRoots && excludedChildRoots.length > 0) {
+    const normPkg = path.normalize(packageRoot);
+    for (const childRoot of excludedChildRoots) {
+      const normChild = path.normalize(childRoot);
+      if (normChild === normPkg || !isPathInside(normPkg, normChild)) {
+        continue;
+      }
+      const wsFolder =
+        typeof vscode.workspace.getWorkspaceFolder === 'function'
+          ? vscode.workspace.getWorkspaceFolder(vscode.Uri.file(normChild))
+          : undefined;
+      const baseRef = wsFolder ? wsFolder.uri.fsPath : normPkg;
+      const rel = path.relative(baseRef, normChild).split(path.sep).join('/').replace(/^\/+|\/+$/g, '');
+      if (rel && !rel.startsWith('..')) {
+        entries.add(wsFolder ? `${rel}/**` : `**/${rel}/**`);
+      }
+    }
+  }
+
+  return `{${Array.from(entries).join(',')}}`;
+}
+
 /**
  * Performs a bounded, cancellable scan of JS/TS source files strictly owned by `packageRoot`.
- * Excludes dependency/build directories, skips files > MAX_AUDIT_FILE_SIZE_BYTES,
- * skips child-project files when `shouldIncludeFile` is provided, and reuses unchanged
- * cached source entries when `existingSourceCache` is supplied and `forceFullRescan` is false.
+ * Excludes dependency/build directories and known nested child project roots, skips files > MAX_AUDIT_FILE_SIZE_BYTES,
+ * skips non-owned files via `shouldIncludeFile` before applying the `maxFiles` cap, and reuses
+ * unchanged cached source entries when `existingSourceCache` is supplied and `forceFullRescan` is false.
  */
 export async function scanProjectSourceReferences(
   packageRoot: string,
@@ -97,6 +126,7 @@ export async function scanProjectSourceReferences(
     maxFiles?: number;
     maxFileSizeBytes?: number;
     shouldIncludeFile?: (fsPath: string) => boolean;
+    excludedChildRoots?: string[];
     existingSourceCache?: Map<string, CachedSourceFileEntry>;
     forceFullRescan?: boolean;
   } = {}
@@ -111,18 +141,63 @@ export async function scanProjectSourceReferences(
     packageRoot,
     '**/*.{js,jsx,ts,tsx,mjs,cjs,mts,cts}'
   );
+  const excludeGlob = buildSourceExcludeGlob(packageRoot, options.excludedChildRoots);
 
-  // Request maxFiles + 1 to detect whether the scan hit the upper bound
-  const uris = await vscode.workspace.findFiles(
-    pattern,
-    ENV_GLOB_EXCLUDE,
-    maxFiles + 1,
-    token
-  );
+  const hardRawCap = Math.min(20000, Math.max(maxFiles * 16, MAX_AUDIT_SOURCE_FILES));
+  let fetchLimit = maxFiles + 1;
+  let ownedUris: vscode.Uri[] = [];
 
-  const ownedUris = shouldIncludeFile
-    ? uris.filter((u) => shouldIncludeFile(u.fsPath))
-    : uris;
+  while (true) {
+    if (token?.isCancellationRequested) {
+      return {
+        references: [],
+        scannedFileCount: 0,
+        skippedLargeFiles: 0,
+        truncatedByLimit: false,
+        cancelled: true,
+        sourceCache: nextSourceCache,
+      };
+    }
+
+    const uris = await vscode.workspace.findFiles(
+      pattern,
+      excludeGlob,
+      fetchLimit,
+      token
+    );
+
+    let rejectedCount = 0;
+    const nextOwned: vscode.Uri[] = [];
+    const seenOwned = new Set<string>();
+    for (const u of uris) {
+      const norm = path.normalize(u.fsPath);
+      if (seenOwned.has(norm)) {
+        continue;
+      }
+      if (isExcludedPath(u.fsPath) || (shouldIncludeFile && !shouldIncludeFile(u.fsPath))) {
+        rejectedCount++;
+        continue;
+      }
+      seenOwned.add(norm);
+      nextOwned.push(u);
+    }
+    ownedUris = nextOwned;
+
+    if (
+      ownedUris.length > maxFiles ||
+      rejectedCount === 0 ||
+      uris.length < fetchLimit ||
+      fetchLimit >= hardRawCap
+    ) {
+      break;
+    }
+
+    const nextFetchLimit = Math.min(hardRawCap, fetchLimit * 2);
+    if (nextFetchLimit <= fetchLimit) {
+      break;
+    }
+    fetchLimit = nextFetchLimit;
+  }
 
   const truncatedByLimit = ownedUris.length > maxFiles;
   const boundedUris = truncatedByLimit ? ownedUris.slice(0, maxFiles) : ownedUris;
@@ -290,22 +365,23 @@ export function runContractAuditAnalysis(params: {
   const filesForEmptyChecks = new Map<string, EnvFile>();
 
   for (const file of projectEnvFiles) {
-    // Check duplicates on all non-template env files and on the selected template (or sole template)
-    if (!file.isConventionalTemplate || (selectedTemplate && file.filePath === selectedTemplate.filePath)) {
-      filesForDuplicateChecks.set(file.filePath, file);
-    }
-    // Check empty definitions on non-template env files (templates intentionally contain empty `KEY=` placeholders)
+    // Check duplicates on every .env* file owned by the project (including unselected templates)
+    filesForDuplicateChecks.set(file.filePath, file);
+    // Check empty definitions on non-template .env* files regardless of resolutionReadiness
     if (!file.isConventionalTemplate) {
       filesForEmptyChecks.set(file.filePath, file);
     }
   }
-  // If an explicit Node/dotenv loader participates a conventional template as runtime (when not acting as selectedTemplate), include it
+  // Treat explicitly participating runtime-loaded files (including conventional template filenames
+  // targeted via statically established Node --env-file or dotenv loaders) as runtime files for empty checks
   for (const part of participating) {
     filesForDuplicateChecks.set(part.file.filePath, part.file);
-    if (!selectedTemplate || part.file.filePath !== selectedTemplate.filePath) {
-      if (!part.file.isConventionalTemplate) {
-        filesForEmptyChecks.set(part.file.filePath, part.file);
-      }
+    if (
+      !part.file.isConventionalTemplate ||
+      context.framework === 'node' ||
+      context.framework === 'dotenv'
+    ) {
+      filesForEmptyChecks.set(part.file.filePath, part.file);
     }
   }
 

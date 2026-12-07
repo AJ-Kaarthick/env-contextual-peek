@@ -341,9 +341,27 @@ export class ContractAuditManager implements vscode.Disposable {
         const owner = findNearestProjectForPath(path.normalize(fsPath), allContexts);
         return owner?.projectId === projectId;
       };
+      const normPkgRoot = path.normalize(entry.context.packageRoot);
+      const excludedChildRoots: string[] = [];
+      for (const other of allContexts) {
+        if (other.projectId === projectId) {
+          continue;
+        }
+        const normOtherPkg = path.normalize(other.packageRoot);
+        if (normOtherPkg !== normPkgRoot && isPathInside(normPkgRoot, normOtherPkg)) {
+          excludedChildRoots.push(normOtherPkg);
+        }
+        if (other.viteRoot) {
+          const normOtherVite = path.normalize(other.viteRoot);
+          if (normOtherVite !== normPkgRoot && isPathInside(normPkgRoot, normOtherVite)) {
+            excludedChildRoots.push(normOtherVite);
+          }
+        }
+      }
 
       const scanRes = await scanProjectSourceReferences(entry.context.packageRoot, cts.token, {
         shouldIncludeFile,
+        excludedChildRoots,
         existingSourceCache: state.sourceCache,
         forceFullRescan: options.forceFullRescan || state.forceNextRescan,
       });

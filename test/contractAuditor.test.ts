@@ -214,4 +214,122 @@ describe('contractAuditor & safe CodeActions', () => {
     expect(appliedEdit?.edits).toHaveLength(1);
     expect(appliedEdit?.edits[0].text).toBe('\nNEW_KEY=\n');
   });
+
+  it('enforces maxFiles strictly against project-owned files when child files precede them', async () => {
+    const parentVfs: Record<string, string> = {
+      '/repo/apps/web/c1.ts': 'export const c1 = process.env.CHILD_1;',
+      '/repo/apps/web/c2.ts': 'export const c2 = process.env.CHILD_2;',
+      '/repo/apps/web/c3.ts': 'export const c3 = process.env.CHILD_3;',
+      '/repo/apps/web/c4.ts': 'export const c4 = process.env.CHILD_4;',
+      '/repo/src/p1.ts': 'export const p1 = process.env.PARENT_1;',
+      '/repo/src/p2.ts': 'export const p2 = process.env.PARENT_2;',
+      '/repo/src/p3.ts': 'export const p3 = process.env.PARENT_3;',
+    };
+
+    const recordedExcludes: any[] = [];
+    // Mock findFiles returning child-project files BEFORE parent-owned files and honoring maxResults
+    vscode.workspace.findFiles = async (_inc: any, exc: any, maxResults?: number) => {
+      recordedExcludes.push(exc);
+      const all = Object.keys(parentVfs).map((k) => vscode.Uri.file(k));
+      return typeof maxResults === 'number' ? all.slice(0, maxResults) : all;
+    };
+    vscode.workspace.fs.stat = async () => ({ mtime: 1, size: 64 }) as any;
+    vscode.workspace.fs.readFile = async (uri: any) =>
+      new TextEncoder().encode(parentVfs[uri.fsPath] ?? '');
+
+    const shouldIncludeFile = (fsPath: string) =>
+      !path.normalize(fsPath).startsWith('/repo/apps/web/');
+
+    const truncatedRes = await scanProjectSourceReferences('/repo', undefined, {
+      maxFiles: 2,
+      shouldIncludeFile,
+      excludedChildRoots: ['/repo/apps/web'],
+    });
+
+    expect(String(recordedExcludes[0])).toContain('apps/web/**');
+    expect(truncatedRes.scannedFileCount).toBe(2);
+    expect(truncatedRes.truncatedByLimit).toBe(true);
+    expect(truncatedRes.references.map((r) => r.match.key)).toEqual(['PARENT_1', 'PARENT_2']);
+
+    // When exactly maxFiles (2) owned files exist after 4 child files, truncatedByLimit MUST be false
+    delete parentVfs['/repo/src/p3.ts'];
+    const exactRes = await scanProjectSourceReferences('/repo', undefined, {
+      maxFiles: 2,
+      shouldIncludeFile,
+      excludedChildRoots: ['/repo/apps/web'],
+    });
+    expect(exactRes.scannedFileCount).toBe(2);
+    expect(exactRes.truncatedByLimit).toBe(false);
+    expect(exactRes.references.map((r) => r.match.key)).toEqual(['PARENT_1', 'PARENT_2']);
+  });
+
+  it('detects duplicate_in_file on unselected multiple templates without inventing template contract diffs', () => {
+    const tplOne = makeFile(
+      '/workspace/.env.example',
+      'KEY_A=1\nPLACEHOLDER_ONLY=\nDUPE_ONE=first\nDUPE_ONE=second\n'
+    );
+    const tplTwo = makeFile(
+      '/workspace/.env.staging.example',
+      'KEY_B=1\nDUPE_TWO=a\nDUPE_TWO=b\n'
+    );
+    const srcRefs = findEnvMatchesInText('const x = process.env.UNDECLARED_VAR;').map((match) => ({
+      filePath: '/workspace/src/app.ts',
+      relativePath: 'src/app.ts',
+      match,
+    }));
+
+    const res = runContractAuditAnalysis({
+      context: { ...baseContext, resolutionReadiness: 'unresolved_ambiguity', mode: null },
+      projectEnvFiles: [tplOne, tplTwo],
+      selectedTemplate: undefined,
+      sourceReferences: srcRefs,
+    });
+
+    expect(res.templateFilePath).toBeUndefined();
+    const dupKeys = res.findings
+      .filter((f) => f.kind === 'duplicate_in_file')
+      .map((f) => `${f.filePath}:${f.key}`);
+    expect(dupKeys).toContain('/workspace/.env.example:DUPE_ONE');
+    expect(dupKeys).toContain('/workspace/.env.staging.example:DUPE_TWO');
+    expect(res.findings.some((f) => f.kind === 'missing_from_template')).toBe(false);
+    expect(res.findings.some((f) => f.kind === 'unused_template_key')).toBe(false);
+    expect(res.findings.some((f) => f.kind === 'empty_definition')).toBe(false);
+  });
+
+  it('checks empty_definition on explicitly runtime-loaded Node/dotenv conventional templates while exempting contract-only templates', () => {
+    const runtimeTemplate = makeFile(
+      '/workspace/.env.example',
+      'VALID=1\nEMPTY_RUNTIME=\n'
+    );
+    const contractOnlyTemplate = makeFile(
+      '/workspace/.env.template',
+      'INTENTIONAL_PLACEHOLDER=\n'
+    );
+
+    const nodeContext: EnvironmentContext = {
+      ...baseContext,
+      framework: 'node',
+      mode: null,
+      nodeEnvFiles: [
+        {
+          rawArg: '.env.example',
+          resolvedPath: '/workspace/.env.example',
+          optional: false,
+          certainty: 'confirmed',
+        },
+      ],
+    };
+
+    const res = runContractAuditAnalysis({
+      context: nodeContext,
+      projectEnvFiles: [runtimeTemplate, contractOnlyTemplate],
+      selectedTemplate: contractOnlyTemplate,
+      sourceReferences: [],
+    });
+
+    const emptyFindings = res.findings.filter((f) => f.kind === 'empty_definition');
+    expect(emptyFindings).toHaveLength(1);
+    expect(emptyFindings[0].filePath).toBe('/workspace/.env.example');
+    expect(emptyFindings[0].key).toBe('EMPTY_RUNTIME');
+  });
 });
