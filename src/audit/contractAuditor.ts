@@ -20,12 +20,22 @@ export interface SourceReferenceRecord {
   match: EnvMatch;
 }
 
+export interface CachedSourceFileEntry {
+  filePath: string;
+  relativePath: string;
+  mtime: number;
+  size: number;
+  matchesSignature: string;
+  matches: EnvMatch[];
+}
+
 export interface SourceScanResult {
   references: SourceReferenceRecord[];
   scannedFileCount: number;
   skippedLargeFiles: number;
   truncatedByLimit: boolean;
   cancelled: boolean;
+  sourceCache: Map<string, CachedSourceFileEntry>;
 }
 
 export interface ContractAuditResult {
@@ -34,6 +44,21 @@ export interface ContractAuditResult {
   skippedLargeFiles: number;
   truncatedByLimit: boolean;
   templateFilePath?: string;
+}
+
+/**
+ * Location-aware signature of extracted EnvMatches in a source file.
+ * Line/column shifts (e.g. inserting a comment line above a reference) change the signature
+ * so diagnostic positions stay accurate, while comment/whitespace edits that don't shift
+ * any EnvMatch position keep the identical signature.
+ */
+export function computeEnvMatchesSignature(matches: EnvMatch[]): string {
+  return matches
+    .map(
+      (m) =>
+        `${m.prefix}:${m.accessKind}:${m.key}@${m.startLine}:${m.startCharacter}-${m.endLine}:${m.endCharacter}`
+    )
+    .join('|');
 }
 
 export function encodeMissingTemplateCode(key: string, templatePath: string): string {
@@ -60,16 +85,27 @@ export function decodeMissingTemplateCode(
 }
 
 /**
- * Performs a bounded, cancellable scan of JS/TS source files strictly within `packageRoot`.
- * Excludes dependency and build directories and skips files exceeding MAX_AUDIT_FILE_SIZE_BYTES.
+ * Performs a bounded, cancellable scan of JS/TS source files strictly owned by `packageRoot`.
+ * Excludes dependency/build directories, skips files > MAX_AUDIT_FILE_SIZE_BYTES,
+ * skips child-project files when `shouldIncludeFile` is provided, and reuses unchanged
+ * cached source entries when `existingSourceCache` is supplied and `forceFullRescan` is false.
  */
 export async function scanProjectSourceReferences(
   packageRoot: string,
   token?: vscode.CancellationToken,
-  options: { maxFiles?: number; maxFileSizeBytes?: number } = {}
+  options: {
+    maxFiles?: number;
+    maxFileSizeBytes?: number;
+    shouldIncludeFile?: (fsPath: string) => boolean;
+    existingSourceCache?: Map<string, CachedSourceFileEntry>;
+    forceFullRescan?: boolean;
+  } = {}
 ): Promise<SourceScanResult> {
   const maxFiles = options.maxFiles ?? MAX_AUDIT_SOURCE_FILES;
   const maxFileSizeBytes = options.maxFileSizeBytes ?? MAX_AUDIT_FILE_SIZE_BYTES;
+  const shouldIncludeFile = options.shouldIncludeFile;
+  const prevCache = options.forceFullRescan ? undefined : options.existingSourceCache;
+  const nextSourceCache = new Map<string, CachedSourceFileEntry>();
 
   const pattern = new vscode.RelativePattern(
     packageRoot,
@@ -84,8 +120,12 @@ export async function scanProjectSourceReferences(
     token
   );
 
-  const truncatedByLimit = uris.length > maxFiles;
-  const boundedUris = truncatedByLimit ? uris.slice(0, maxFiles) : uris;
+  const ownedUris = shouldIncludeFile
+    ? uris.filter((u) => shouldIncludeFile(u.fsPath))
+    : uris;
+
+  const truncatedByLimit = ownedUris.length > maxFiles;
+  const boundedUris = truncatedByLimit ? ownedUris.slice(0, maxFiles) : ownedUris;
 
   const references: SourceReferenceRecord[] = [];
   let scannedFileCount = 0;
@@ -99,6 +139,7 @@ export async function scanProjectSourceReferences(
         skippedLargeFiles,
         truncatedByLimit,
         cancelled: true,
+        sourceCache: nextSourceCache,
       };
     }
 
@@ -106,10 +147,30 @@ export async function scanProjectSourceReferences(
       continue;
     }
 
+    const normPath = path.normalize(uri.fsPath);
+
     try {
       const stat = await vscode.workspace.fs.stat(uri);
       if (typeof stat.size === 'number' && stat.size > maxFileSizeBytes) {
         skippedLargeFiles++;
+        continue;
+      }
+
+      const cached = prevCache?.get(normPath);
+      if (
+        cached &&
+        cached.mtime === stat.mtime &&
+        cached.size === stat.size
+      ) {
+        nextSourceCache.set(normPath, cached);
+        scannedFileCount++;
+        for (const match of cached.matches) {
+          references.push({
+            filePath: normPath,
+            relativePath: cached.relativePath,
+            match,
+          });
+        }
         continue;
       }
 
@@ -119,11 +180,20 @@ export async function scanProjectSourceReferences(
 
       const matches = findEnvMatchesInText(content);
       const relativePath =
-        path.relative(packageRoot, uri.fsPath) || path.basename(uri.fsPath);
+        path.relative(packageRoot, normPath) || path.basename(normPath);
+
+      nextSourceCache.set(normPath, {
+        filePath: normPath,
+        relativePath,
+        mtime: stat.mtime,
+        size: stat.size ?? bytes.byteLength,
+        matchesSignature: computeEnvMatchesSignature(matches),
+        matches,
+      });
 
       for (const match of matches) {
         references.push({
-          filePath: uri.fsPath,
+          filePath: normPath,
           relativePath,
           match,
         });
@@ -139,12 +209,17 @@ export async function scanProjectSourceReferences(
     skippedLargeFiles,
     truncatedByLimit,
     cancelled: false,
+    sourceCache: nextSourceCache,
   };
 }
 
 /**
- * Pure audit analyzer comparing statically discovered source references, runtime participating files,
- * and an optional selected template file. Never emits raw secret values.
+ * Pure audit analyzer cleanly separating:
+ * 1. Context-independent file-local structural checks (duplicate_in_file, empty_definition)
+ * 2. Template-dependent contract checks (missing_from_template, unused_template_key)
+ * 3. Precedence-dependent checks (shadowed_definition — ONLY when resolutionReadiness === 'ready')
+ *
+ * Never emits raw secret values.
  */
 export function runContractAuditAnalysis(params: {
   context: EnvironmentContext;
@@ -172,7 +247,7 @@ export function runContractAuditAnalysis(params: {
     referencedKeys.add(ref.match.key);
   }
 
-  // 1. Source references missing from selected template
+  // 1. Template-dependent checks (require an unambiguous/selected template)
   if (selectedTemplate) {
     for (const ref of sourceReferences) {
       if (!selectedTemplate.variables.has(ref.match.key)) {
@@ -191,7 +266,6 @@ export function runContractAuditAnalysis(params: {
       }
     }
 
-    // 2. Template variables with no statically identifiable source references
     for (const [key, def] of selectedTemplate.variables.entries()) {
       if (!referencedKeys.has(key)) {
         findings.push({
@@ -209,19 +283,33 @@ export function runContractAuditAnalysis(params: {
     }
   }
 
-  // Determine which env files to inspect for duplicates, empty values, and shadowing
   const participating = getParticipatingEnvFilesForContext(context, projectEnvFiles);
-  const envFilesToInspect = new Map<string, EnvFile>();
 
+  // 2. Context-independent file-local structural checks (run regardless of resolutionReadiness)
+  const filesForDuplicateChecks = new Map<string, EnvFile>();
+  const filesForEmptyChecks = new Map<string, EnvFile>();
+
+  for (const file of projectEnvFiles) {
+    // Check duplicates on all non-template env files and on the selected template (or sole template)
+    if (!file.isConventionalTemplate || (selectedTemplate && file.filePath === selectedTemplate.filePath)) {
+      filesForDuplicateChecks.set(file.filePath, file);
+    }
+    // Check empty definitions on non-template env files (templates intentionally contain empty `KEY=` placeholders)
+    if (!file.isConventionalTemplate) {
+      filesForEmptyChecks.set(file.filePath, file);
+    }
+  }
+  // If an explicit Node/dotenv loader participates a conventional template as runtime (when not acting as selectedTemplate), include it
   for (const part of participating) {
-    envFilesToInspect.set(part.file.filePath, part.file);
-  }
-  if (selectedTemplate) {
-    envFilesToInspect.set(selectedTemplate.filePath, selectedTemplate);
+    filesForDuplicateChecks.set(part.file.filePath, part.file);
+    if (!selectedTemplate || part.file.filePath !== selectedTemplate.filePath) {
+      if (!part.file.isConventionalTemplate) {
+        filesForEmptyChecks.set(part.file.filePath, part.file);
+      }
+    }
   }
 
-  // 3. Duplicate definitions within the same environment file
-  for (const file of envFilesToInspect.values()) {
+  for (const file of filesForDuplicateChecks.values()) {
     for (const dup of file.duplicates) {
       findings.push({
         kind: 'duplicate_in_file',
@@ -237,27 +325,26 @@ export function runContractAuditAnalysis(params: {
     }
   }
 
-  // 4. Empty definitions in participating runtime files
-  for (const part of participating) {
-    for (const def of part.file.variables.values()) {
+  for (const file of filesForEmptyChecks.values()) {
+    for (const def of file.variables.values()) {
       if (def.isEmpty) {
         findings.push({
           kind: 'empty_definition',
           key: def.key,
-          filePath: part.file.filePath,
-          relativePath: part.file.relativePath || part.file.fileName,
+          filePath: file.filePath,
+          relativePath: file.relativePath || file.fileName,
           line: def.line,
           startCharacter: 0,
           endCharacter: def.key.length,
           severity: 'information',
-          message: `Variable '${def.key}' is defined with an empty value in '${part.file.relativePath || part.file.fileName}'.`,
+          message: `Variable '${def.key}' is defined with an empty value in '${file.relativePath || file.fileName}'.`,
         });
       }
     }
   }
 
-  // 5 & 6. Multiple definitions and shadowed definitions under selected profile
-  if (participating.length > 1) {
+  // 3. Precedence-dependent checks (ONLY when framework/loader precedence is confidently ready)
+  if (context.resolutionReadiness === 'ready' && participating.length > 1) {
     const winningByKey = new Map<string, EnvVariableDefinition>();
     for (const part of participating) {
       for (const [key, def] of part.file.variables.entries()) {

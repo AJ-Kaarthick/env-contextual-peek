@@ -77,45 +77,86 @@ async function readTextFileSafe(uri: vscode.Uri): Promise<string | null> {
 }
 
 /**
- * Reads and parses a single .env* file URI into an EnvFile object.
+ * Reads an environment file, preferring an open dirty TextDocument buffer if present
+ * so refreshes never overwrite unsaved editor edits with stale disk bytes.
  */
-export async function parseEnvFileUri(uri: vscode.Uri): Promise<EnvFile | null> {
-  if (isExcludedPath(uri.fsPath)) {
-    return null;
+async function readEnvContentWithOpenBuffer(uri: vscode.Uri): Promise<{ content: string; mtime: number } | null> {
+  const normPath = path.normalize(uri.fsPath);
+  const openDocs = Array.isArray(vscode.workspace.textDocuments)
+    ? vscode.workspace.textDocuments
+    : [];
+  const openDoc = openDocs.find(
+    (d) => d.uri?.scheme === 'file' && path.normalize(d.uri.fsPath) === normPath && d.isDirty
+  );
+
+  if (openDoc) {
+    let mtime = Date.now();
+    try {
+      const stat = await vscode.workspace.fs.stat(uri);
+      mtime = stat.mtime;
+    } catch {
+      // Unsaved new file may not exist on disk yet
+    }
+    return { content: openDoc.getText(), mtime };
   }
+
   try {
     const stat = await vscode.workspace.fs.stat(uri);
     const content = await readTextFileSafe(uri);
     if (content === null) {
       return null;
     }
-
-    const filePath = path.normalize(uri.fsPath);
-    const fileName = path.basename(filePath);
-    const relativePath = vscode.workspace.asRelativePath(uri, false);
-    const tier = getFilePrecedenceTier(fileName);
-
-    const parsed = parseEnvContentDetailed(content, {
-      filePath,
-      fileName,
-      relativePath,
-      tier,
-    });
-
-    return {
-      filePath,
-      fileName,
-      relativePath,
-      tier,
-      mtime: stat.mtime,
-      isConventionalTemplate: isConventionalTemplateFile(fileName),
-      variables: parsed.variables,
-      duplicates: parsed.duplicates,
-      allOccurrences: parsed.allOccurrences,
-    };
+    return { content, mtime: stat.mtime };
   } catch {
     return null;
   }
+}
+
+/**
+ * Builds an EnvFile from raw text content without executing shell syntax.
+ */
+export function buildEnvFileFromContent(
+  uri: vscode.Uri,
+  content: string,
+  mtime: number
+): EnvFile {
+  const filePath = path.normalize(uri.fsPath);
+  const fileName = path.basename(filePath);
+  const relativePath = vscode.workspace.asRelativePath(uri, false);
+  const tier = getFilePrecedenceTier(fileName);
+
+  const parsed = parseEnvContentDetailed(content, {
+    filePath,
+    fileName,
+    relativePath,
+    tier,
+  });
+
+  return {
+    filePath,
+    fileName,
+    relativePath,
+    tier,
+    mtime,
+    isConventionalTemplate: isConventionalTemplateFile(fileName),
+    variables: parsed.variables,
+    duplicates: parsed.duplicates,
+    allOccurrences: parsed.allOccurrences,
+  };
+}
+
+/**
+ * Reads and parses a single .env* file URI into an EnvFile object.
+ */
+export async function parseEnvFileUri(uri: vscode.Uri): Promise<EnvFile | null> {
+  if (isExcludedPath(uri.fsPath)) {
+    return null;
+  }
+  const loaded = await readEnvContentWithOpenBuffer(uri);
+  if (!loaded) {
+    return null;
+  }
+  return buildEnvFileFromContent(uri, loaded.content, loaded.mtime);
 }
 
 /**
