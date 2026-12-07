@@ -22,7 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Concurrency-safe atomic cache refresh with debounced watchers for `.env*`, `package.json`, and framework configs.
 - **Runtime vs. Template Separation & Environment Contract Audit**:
   - Conventional templates (`.env.example`, `.env.sample`, `.env.template`) are excluded from runtime resolution by default while remaining usable if explicitly loaded via `--env-file` or `dotenv`.
-  - Added `.env Contextual Peek: Run Environment Contract Audit` with bounded, cancellable project scanning, native VS Code diagnostics (missing from template, unreferenced template keys, duplicates, empty values, shadowed definitions), and a safe `Add 'KEY=' placeholder` Quick Fix.
+  - Added automatic background Environment Contract Auditing + `.env Contextual Peek: Run Environment Contract Audit` manual force-refresh command with bounded, cancellable, incrementally cached project scanning, unsaved `.env*` buffer synchronization, per-project canonical diagnostic ownership, native VS Code Problems diagnostics (missing from template, unreferenced template keys, duplicates, empty values, shadowed definitions), and a safe `Add 'KEY=' placeholder` Quick Fix.
 - **Client Exposure Intelligence**:
   - Flags Vite `envPrefix` (including invalid empty `''` detection) and Next.js static `process.env.NEXT_PUBLIC_*` dot-access + `next.config.*` `env` bundle injection risks, with name-pattern heuristic warnings for sensitive-looking variable names.
 - **Context-Aware Completion & Hardened Lexer**:

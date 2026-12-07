@@ -103,15 +103,15 @@ Select Environment Context
 ## Runtime Sources vs. Templates & Contract Audit
 
 - **Template Separation:** `.env.example`, `.env.sample`, `.env.template`, `.env.dist`, and `.env.schema` are treated as **contract templates**, excluded from runtime resolution and completions by default. (If a Node `--env-file` or `dotenv` loader explicitly targets `.env.example`, it participates as a runtime source for that loader while retaining its template role.)
-- **Environment Contract Audit (`.env Contextual Peek: Run Environment Contract Audit`):**
-  - Performs a bounded, cancellable scan of JS/TS source files within the selected project root (excluding `node_modules`, `.git`, `dist`, `build`, `coverage`, `.next`, etc., capped at 2,000 files / 1 MB per file).
-  - Reports via native VS Code Problems diagnostics and an Output channel (with **zero raw values**):
-    1. Source references missing from the selected template *(may still be supplied via CI/shell/runtime secrets)*.
-    2. Template variables with no static source references *(may be consumed dynamically or externally)*.
-    3. Duplicate definitions within the same `.env*` file.
-    4. Empty definitions (`KEY=`) in participating runtime files.
-    5. Shadowed definitions across participating files under the active profile.
-  - **Safe Quick Fix:** Offers `Add 'KEY=' placeholder` to insert an empty key into the selected template without ever copying secret values.
+- **Environment Contract Audit (Automatic + `.env Contextual Peek: Run Environment Contract Audit`):**
+  - Automatically runs silently in the background as a lightweight, project-scoped linter whenever supported projects load, `.env*` buffers or files change (including unsaved edits in `.env*` tabs), JS/TS files are saved, or framework contexts update — without needing manual re-runs or intrusive prompts.
+  - Performs a bounded, cancellable, incrementally cached scan of JS/TS source files owned by each eligible project (excluding `node_modules`, `.git`, `dist`, `build`, `coverage`, `.next`, nested sibling/child projects, etc., capped at 2,000 files / 1 MB per file).
+  - Separates checks cleanly:
+    1. **Structural checks** (*duplicate keys* and *empty `KEY=` definitions in non-template `.env*` files*) run regardless of context resolution readiness.
+    2. **Template checks** (*source references missing from the selected template*, phrased noting CI/shell runtime availability, and *unused template keys*) run automatically when a single unambiguous template exists or a project-specific template has been selected via **Run Environment Contract Audit**.
+    3. **Precedence checks** (*shadowed definitions across participating `.env*` files*) run only when runtime resolution is confidently `ready`.
+  - **Safe Quick Fix:** Offers `Add 'KEY=' placeholder` to insert an empty key into the selected template and refreshes diagnostics automatically without ever copying secret values.
+  - **Manual Command (`envContextualPeek.runContractAudit`):** Always available to force a fresh full scan, switch between multiple templates, or inspect a sanitized summary in the Output channel.
 
 ---
 
