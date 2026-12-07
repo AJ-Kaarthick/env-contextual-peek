@@ -31,6 +31,7 @@ export interface InspectedScriptInfo {
   scriptName: string;
   rawCommand: string;
   entryFile?: string;
+  inlineNodeEnv?: string;
   profile?: RunProfileCandidate;
 }
 
@@ -621,7 +622,7 @@ export function inspectTestRunnerConfigContent(content: string): TestRunnerConfi
 }
 
 /**
- * Conservatively inspects a file for `@next/env` `loadEnvConfig(projectDir)` invocations.
+ * Conservatively inspects a file for `@next/env` `loadEnvConfig(projectDir, dev?)` invocations.
  */
 export function inspectNextEnvLoaderContent(
   content: string,
@@ -646,19 +647,47 @@ export function inspectNextEnvLoaderContent(
     return {
       sourceFile,
       projectDir: null,
+      devArgument: 'omitted',
       certainty: 'unknown',
       reachability,
     };
   }
 
   // First argument before top-level comma
-  const argEnd = skipExpressionValue(block.content, 0);
-  const arg0 = block.content.slice(0, argEnd).trim();
+  const arg0End = skipExpressionValue(block.content, 0);
+  const arg0 = block.content.slice(0, arg0End).trim();
+
+  // Optional second argument (dev?: boolean)
+  let devArgument: NextEnvLoaderSpec['devArgument'] = 'omitted';
+  let scanIdx = arg0End;
+  while (scanIdx < block.content.length && /\s/.test(block.content[scanIdx])) {
+    scanIdx++;
+  }
+  if (scanIdx < block.content.length && block.content[scanIdx] === ',') {
+    scanIdx++;
+    while (scanIdx < block.content.length && /\s/.test(block.content[scanIdx])) {
+      scanIdx++;
+    }
+    if (scanIdx < block.content.length) {
+      const arg1End = skipExpressionValue(block.content, scanIdx);
+      const arg1 = block.content.slice(scanIdx, arg1End).trim();
+      if (arg1 === 'true') {
+        devArgument = true;
+      } else if (arg1 === 'false') {
+        devArgument = false;
+      } else if (arg1 === 'undefined') {
+        devArgument = 'omitted';
+      } else if (arg1.length > 0) {
+        devArgument = 'dynamic';
+      }
+    }
+  }
 
   if (!arg0) {
     return {
       sourceFile,
       projectDir: null,
+      devArgument,
       certainty: 'unknown',
       reachability,
     };
@@ -668,7 +697,8 @@ export function inspectNextEnvLoaderContent(
     return {
       sourceFile,
       projectDir: cwd,
-      certainty: cwd ? (reachability === 'candidate_only' ? 'inferred' : 'inferred') : 'unknown',
+      devArgument,
+      certainty: cwd ? 'inferred' : 'unknown',
       reachability,
     };
   }
@@ -677,6 +707,7 @@ export function inspectNextEnvLoaderContent(
     return {
       sourceFile,
       projectDir: path.dirname(sourceFile),
+      devArgument,
       certainty: 'inferred',
       reachability,
     };
@@ -688,6 +719,7 @@ export function inspectNextEnvLoaderContent(
       return {
         sourceFile,
         projectDir: path.normalize(lit),
+        devArgument,
         certainty: 'inferred',
         reachability,
       };
@@ -696,6 +728,7 @@ export function inspectNextEnvLoaderContent(
       return {
         sourceFile,
         projectDir: path.resolve(cwd, lit),
+        devArgument,
         certainty: 'inferred',
         reachability,
       };
@@ -705,6 +738,7 @@ export function inspectNextEnvLoaderContent(
   return {
     sourceFile,
     projectDir: null,
+    devArgument,
     certainty: 'unknown',
     reachability,
   };
@@ -1219,11 +1253,18 @@ export function inspectPackageScripts(
         continue;
       }
 
-      // 3. Explicit NODE_ENV=test in Next.js projects (e.g. `NODE_ENV=test jest` / `NODE_ENV=test vitest`)
-      if (hasNextDependency && inlineEnv.get('NODE_ENV') === 'test') {
+      const inlineNodeEnv = inlineEnv.get('NODE_ENV');
+
+      // 3. Explicit NODE_ENV=test in Next.js projects when NOT invoking node/tsx/ts-node with an entry file
+      if (
+        hasNextDependency &&
+        inlineNodeEnv === 'test' &&
+        !['node', 'tsx', 'ts-node'].includes(bin)
+      ) {
         results.push({
           scriptName,
           rawCommand,
+          inlineNodeEnv,
           profile: {
             id: `script:${scriptName}`,
             label: `npm script "${scriptName}" (Next.js · test via NODE_ENV=test)`,
@@ -1379,6 +1420,7 @@ export function inspectPackageScripts(
             scriptName,
             rawCommand,
             entryFile,
+            inlineNodeEnv,
             profile: {
               id: `script:${scriptName}`,
               label: `npm script "${scriptName}" (Node --env-file)`,
@@ -1418,6 +1460,7 @@ export function inspectPackageScripts(
             scriptName,
             rawCommand,
             entryFile,
+            inlineNodeEnv,
             profile: {
               id: `script:${scriptName}`,
               label: `npm script "${scriptName}" (dotenv/config preload)`,
@@ -1446,11 +1489,31 @@ export function inspectPackageScripts(
           break;
         }
 
+        if (hasNextDependency && inlineNodeEnv === 'test') {
+          results.push({
+            scriptName,
+            rawCommand,
+            entryFile,
+            inlineNodeEnv,
+            profile: {
+              id: `script:${scriptName}`,
+              label: `npm script "${scriptName}" (Next.js · test via NODE_ENV=test)`,
+              framework: 'nextjs',
+              mode: 'test',
+              cwd,
+              cwdCertainty,
+              uncertaintyReasons,
+            },
+          });
+          break;
+        }
+
         if (entryFile) {
           results.push({
             scriptName,
             rawCommand,
             entryFile,
+            inlineNodeEnv,
           });
         }
       }

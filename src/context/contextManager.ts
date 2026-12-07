@@ -95,6 +95,39 @@ function getProfileSignature(profile: RunProfileCandidate): string {
   return `${profile.framework}:${profile.mode ?? 'unknown'}`;
 }
 
+function resolveNextEnvLoaderMode(
+  loader: NextEnvLoaderSpec,
+  testModeEstablished: boolean
+): { mode: string | null; uncertaintyReasons: string[] } {
+  const uncertaintyReasons: string[] = [];
+  if (loader.certainty === 'unknown') {
+    uncertaintyReasons.push('Dynamic projectDir passed to @next/env loadEnvConfig().');
+  }
+
+  // NODE_ENV=test always takes precedence over the optional dev boolean argument
+  if (testModeEstablished) {
+    return { mode: 'test', uncertaintyReasons };
+  }
+
+  if (loader.devArgument === true) {
+    return { mode: 'development', uncertaintyReasons };
+  }
+  if (loader.devArgument === false) {
+    return { mode: 'production', uncertaintyReasons };
+  }
+  if (loader.devArgument === 'dynamic') {
+    uncertaintyReasons.push(
+      'Dynamic second (dev) argument passed to @next/env loadEnvConfig(); effective mode cannot be determined statically.'
+    );
+    return { mode: null, uncertaintyReasons };
+  }
+
+  uncertaintyReasons.push(
+    '@next/env loadEnvConfig() omits the second (dev) argument and NODE_ENV=test is not established; select an explicit mode.'
+  );
+  return { mode: null, uncertaintyReasons };
+}
+
 /**
  * Resolves a project's EnvironmentContext conservatively without executing user code.
  */
@@ -117,11 +150,36 @@ export function buildEnvironmentContext(input: ProjectContextBuildInput): Enviro
   const runProfiles: RunProfileCandidate[] = [];
   const entryDotenvSpecs = input.entryDotenvSpecs ?? [];
   const nextEnvLoaders = input.nextEnvLoaders ?? [];
+  const attachedNextEnvSources = new Set<string>();
+  const hasScriptTestEnv = inspectedScripts.some((s) => s.inlineNodeEnv === 'test');
+  const testRunnerEstablishesTest = Boolean(input.testRunnerConfig?.setsNodeEnvTest);
 
   for (const item of inspectedScripts) {
+    const matchingNextEnv = item.entryFile
+      ? nextEnvLoaders.find(
+          (l) => l.sourceFile === item.entryFile && l.reachability !== 'candidate_only'
+        )
+      : undefined;
+
     if (item.profile) {
-      runProfiles.push(item.profile);
-    } else if (item.entryFile) {
+      if (matchingNextEnv && item.profile.framework === 'nextjs' && item.profile.mode === 'test') {
+        attachedNextEnvSources.add(matchingNextEnv.sourceFile);
+        const resolvedLoader = resolveNextEnvLoaderMode(matchingNextEnv, true);
+        runProfiles.push({
+          ...item.profile,
+          nextEnvLoader: matchingNextEnv,
+          uncertaintyReasons: [
+            ...item.profile.uncertaintyReasons,
+            ...resolvedLoader.uncertaintyReasons,
+          ],
+        });
+      } else {
+        runProfiles.push(item.profile);
+      }
+      continue;
+    }
+
+    if (item.entryFile) {
       // Check if an entry script loads dotenv
       const matchingDotenv = entryDotenvSpecs.find(
         (d) => d.sourceFile === item.entryFile && d.reachability !== 'candidate_only'
@@ -138,14 +196,40 @@ export function buildEnvironmentContext(input: ProjectContextBuildInput): Enviro
           uncertaintyReasons: [],
         });
       }
+
+      // Check if an entry script calls @next/env loadEnvConfig(...)
+      if (matchingNextEnv) {
+        attachedNextEnvSources.add(matchingNextEnv.sourceFile);
+        const scriptSetsTest = item.inlineNodeEnv === 'test';
+        const { mode: inferredMode, uncertaintyReasons } = resolveNextEnvLoaderMode(
+          matchingNextEnv,
+          scriptSetsTest
+        );
+        runProfiles.push({
+          id: `script:${item.scriptName}`,
+          label: `npm script "${item.scriptName}" (@next/env loadEnvConfig${inferredMode ? ` · ${inferredMode}` : ''})`,
+          framework: 'nextjs',
+          mode: inferredMode,
+          cwd: packageRoot,
+          cwdCertainty: 'confirmed',
+          nextEnvLoader: matchingNextEnv,
+          uncertaintyReasons,
+        });
+      }
     }
   }
 
-  // Add test-runner / @next/env test profile when statically justified
-  if (hasNext && input.testRunnerConfig?.setsNodeEnvTest) {
+  // Add test-runner / @next/env test profile ONLY when test execution context establishes NODE_ENV=test
+  if (hasNext && testRunnerEstablishesTest) {
     const reachableLoader = nextEnvLoaders.find((l) => l.reachability === 'test_setup');
+    if (reachableLoader) {
+      attachedNextEnvSources.add(reachableLoader.sourceFile);
+    }
     const alreadyHasTestProfile = runProfiles.some((p) => p.framework === 'nextjs' && p.mode === 'test');
     if (!alreadyHasTestProfile) {
+      const loaderReasons = reachableLoader
+        ? resolveNextEnvLoaderMode(reachableLoader, true).uncertaintyReasons
+        : [];
       runProfiles.push({
         id: 'config:test-runner',
         label: 'Test runner config (Next.js · NODE_ENV=test)',
@@ -154,24 +238,50 @@ export function buildEnvironmentContext(input: ProjectContextBuildInput): Enviro
         cwd: packageRoot,
         cwdCertainty: 'confirmed',
         nextEnvLoader: reachableLoader,
-        uncertaintyReasons: [],
+        uncertaintyReasons: loaderReasons,
       });
     }
-  } else {
-    for (const loader of nextEnvLoaders) {
-      if (loader.reachability === 'test_setup' || loader.reachability === 'entry_script') {
-        runProfiles.push({
-          id: `nextenv:${path.basename(loader.sourceFile)}`,
-          label: `@next/env loadEnvConfig (${path.basename(loader.sourceFile)})`,
-          framework: 'nextjs',
-          mode: 'test',
-          cwd: packageRoot,
-          cwdCertainty: 'confirmed',
-          nextEnvLoader: loader,
-          uncertaintyReasons:
-            loader.certainty === 'unknown' ? ['Dynamic projectDir passed to loadEnvConfig().'] : [],
-        });
-      }
+  }
+
+  for (const loader of nextEnvLoaders) {
+    if (attachedNextEnvSources.has(loader.sourceFile)) {
+      continue;
+    }
+    if (loader.reachability === 'test_setup') {
+      // A verified test_setup qualifies for test mode only when test context establishes NODE_ENV=test
+      // (either via testRunnerConfig.setsNodeEnvTest, a script with NODE_ENV=test, or unit-level test_setup when no conflicting testRunnerConfig disables it)
+      const testContextEstablished =
+        testRunnerEstablishesTest || hasScriptTestEnv || input.testRunnerConfig === undefined;
+      const { mode: inferredMode, uncertaintyReasons } = resolveNextEnvLoaderMode(
+        loader,
+        testContextEstablished
+      );
+      runProfiles.push({
+        id: `nextenv:${path.basename(loader.sourceFile)}`,
+        label: `@next/env loadEnvConfig (${path.basename(loader.sourceFile)}${inferredMode ? ` · ${inferredMode}` : ''})`,
+        framework: 'nextjs',
+        mode: inferredMode,
+        cwd: packageRoot,
+        cwdCertainty: 'confirmed',
+        nextEnvLoader: loader,
+        uncertaintyReasons,
+      });
+    } else if (loader.reachability === 'entry_script') {
+      // Ordinary entry script does NOT infer test mode unless NODE_ENV=test is established
+      const { mode: inferredMode, uncertaintyReasons } = resolveNextEnvLoaderMode(
+        loader,
+        hasScriptTestEnv
+      );
+      runProfiles.push({
+        id: `nextenv:${path.basename(loader.sourceFile)}`,
+        label: `@next/env loadEnvConfig (${path.basename(loader.sourceFile)}${inferredMode ? ` · ${inferredMode}` : ''})`,
+        framework: 'nextjs',
+        mode: inferredMode,
+        cwd: packageRoot,
+        cwdCertainty: 'confirmed',
+        nextEnvLoader: loader,
+        uncertaintyReasons,
+      });
     }
   }
 
@@ -211,15 +321,19 @@ export function buildEnvironmentContext(input: ProjectContextBuildInput): Enviro
 
   for (const loader of nextEnvLoaders) {
     if (loader.reachability === 'candidate_only' && !runProfiles.some((p) => p.nextEnvLoader?.sourceFile === loader.sourceFile)) {
+      const { mode: candidateMode, uncertaintyReasons } = resolveNextEnvLoaderMode(loader, false);
       runProfiles.push({
         id: `candidate:nextenv:${loader.sourceFile}`,
         label: `Candidate: @next/env in ${path.relative(packageRoot, loader.sourceFile) || path.basename(loader.sourceFile)}`,
         framework: 'nextjs',
-        mode: 'test',
+        mode: candidateMode,
         cwd: packageRoot,
         cwdCertainty: 'inferred',
         nextEnvLoader: loader,
-        uncertaintyReasons: ['@next/env loadEnvConfig() reachability could not be verified statically.'],
+        uncertaintyReasons: [
+          '@next/env loadEnvConfig() reachability could not be verified statically.',
+          ...uncertaintyReasons,
+        ],
       });
     }
   }
@@ -370,9 +484,33 @@ export function buildEnvironmentContext(input: ProjectContextBuildInput): Enviro
         detectionNotes.push('dotenv configuration path, override, or cwd is dynamic or incomplete.');
       }
     }
-    if (activeProfile.nextEnvLoader && activeProfile.nextEnvLoader.certainty === 'unknown') {
-      resolutionReadiness = 'unresolved_dynamic';
-      detectionNotes.push('@next/env loadEnvConfig(projectDir) directory could not be resolved statically.');
+    if (activeProfile.nextEnvLoader) {
+      if (activeProfile.nextEnvLoader.certainty === 'unknown') {
+        resolutionReadiness = 'unresolved_dynamic';
+        if (
+          !detectionNotes.includes(
+            'Dynamic projectDir passed to @next/env loadEnvConfig().'
+          )
+        ) {
+          detectionNotes.push(
+            '@next/env loadEnvConfig(projectDir) directory could not be resolved statically.'
+          );
+        }
+      }
+      if (activeProfile.mode === null) {
+        if (activeProfile.nextEnvLoader.devArgument === 'dynamic') {
+          resolutionReadiness = 'unresolved_dynamic';
+        } else if (resolutionReadiness === 'ready') {
+          resolutionReadiness = 'unresolved_ambiguity';
+        }
+      }
+    }
+    if (
+      (framework === 'vite' || framework === 'nextjs') &&
+      mode === null &&
+      resolutionReadiness === 'ready'
+    ) {
+      resolutionReadiness = 'unresolved_ambiguity';
     }
   }
 

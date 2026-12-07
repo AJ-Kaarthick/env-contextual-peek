@@ -53,6 +53,7 @@ export interface DotenvConfigSpec {
 export interface NextEnvLoaderSpec {
   sourceFile: string;
   projectDir: string | null;
+  devArgument: boolean | 'omitted' | 'dynamic';
   certainty: FieldCertainty;
   reachability: 'test_setup' | 'entry_script' | 'candidate_only' | 'unknown';
 }

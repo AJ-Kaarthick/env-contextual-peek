@@ -310,6 +310,215 @@ describe('frameworkResolution & contextManager', () => {
       expect(ctx.mode).toBe('test');
       expect(ctx.resolutionReadiness).toBe('ready');
     });
+
+    it('does NOT infer test mode for an ordinary entry script calling loadEnvConfig(process.cwd()) without test evidence', () => {
+      const pkg = parsePackageJsonSummary(
+        JSON.stringify({
+          name: 'next-app',
+          dependencies: { next: '^14.0.0' },
+          scripts: { start: 'node src/server.js' },
+        })
+      );
+      const loader = inspectNextEnvLoaderContent(
+        `import { loadEnvConfig } from '@next/env'; loadEnvConfig(process.cwd());`,
+        '/workspace/src/server.js',
+        '/workspace',
+        'entry_script'
+      )!;
+
+      const ctx = buildEnvironmentContext({
+        workspaceRoot: '/workspace',
+        packageRoot: '/workspace',
+        packageJson: pkg,
+        nextEnvLoaders: [loader],
+      });
+
+      expect(ctx.framework).toBe('nextjs');
+      expect(ctx.mode).not.toBe('test');
+      expect(ctx.mode).toBeNull();
+      expect(ctx.resolutionReadiness).toBe('unresolved_ambiguity');
+
+      const files = [
+        makeEnvFile('/workspace/.env', 'API=base'),
+        makeEnvFile('/workspace/.env.test', 'API=test'),
+      ];
+      expect(resolveEnvVariableForContext('API', ctx, files, true).status).toBe('not_configured');
+
+      // Even if the user selects that unresolved script profile, it must not silently override uncertainty
+      const selectedUnresolved = buildEnvironmentContext({
+        workspaceRoot: '/workspace',
+        packageRoot: '/workspace',
+        packageJson: pkg,
+        nextEnvLoaders: [loader],
+        override: { selectedRunProfileId: 'script:start' },
+      });
+      expect(selectedUnresolved.mode).toBeNull();
+      expect(selectedUnresolved.resolutionReadiness).toBe('unresolved_ambiguity');
+    });
+
+    it('infers development for loadEnvConfig(process.cwd(), true) and production for loadEnvConfig(process.cwd(), false) with no test evidence', () => {
+      const pkg = parsePackageJsonSummary(
+        JSON.stringify({
+          name: 'next-app',
+          dependencies: { next: '^14.0.0' },
+          scripts: { start: 'node src/server.js' },
+        })
+      );
+
+      const files = [
+        makeEnvFile('/workspace/.env', 'MODE_VAR=base'),
+        makeEnvFile('/workspace/.env.development', 'MODE_VAR=dev'),
+        makeEnvFile('/workspace/.env.production', 'MODE_VAR=prod'),
+        makeEnvFile('/workspace/.env.local', 'LOCAL_VAR=local'),
+      ];
+
+      const devLoader = inspectNextEnvLoaderContent(
+        `import { loadEnvConfig } from '@next/env'; loadEnvConfig(process.cwd(), true);`,
+        '/workspace/src/server.js',
+        '/workspace',
+        'entry_script'
+      )!;
+      const devCtx = buildEnvironmentContext({
+        workspaceRoot: '/workspace',
+        packageRoot: '/workspace',
+        packageJson: pkg,
+        nextEnvLoaders: [devLoader],
+      });
+      expect(devCtx.mode).toBe('development');
+      expect(devCtx.resolutionReadiness).toBe('ready');
+      expect(resolveEnvVariableForContext('MODE_VAR', devCtx, files, true).displayValue).toBe('dev');
+      expect(resolveEnvVariableForContext('LOCAL_VAR', devCtx, files, true).displayValue).toBe('local');
+
+      const prodLoader = inspectNextEnvLoaderContent(
+        `import { loadEnvConfig } from '@next/env'; loadEnvConfig(process.cwd(), false);`,
+        '/workspace/src/server.js',
+        '/workspace',
+        'entry_script'
+      )!;
+      const prodCtx = buildEnvironmentContext({
+        workspaceRoot: '/workspace',
+        packageRoot: '/workspace',
+        packageJson: pkg,
+        nextEnvLoaders: [prodLoader],
+      });
+      expect(prodCtx.mode).toBe('production');
+      expect(prodCtx.resolutionReadiness).toBe('ready');
+      expect(resolveEnvVariableForContext('MODE_VAR', prodCtx, files, true).displayValue).toBe('prod');
+    });
+
+    it('gives explicit NODE_ENV=test precedence over a literal dev=true argument', () => {
+      const pkg = parsePackageJsonSummary(
+        JSON.stringify({
+          name: 'next-app',
+          dependencies: { next: '^14.0.0' },
+          scripts: { test: 'NODE_ENV=test node src/run.js' },
+        })
+      );
+      const loader = inspectNextEnvLoaderContent(
+        `import { loadEnvConfig } from '@next/env'; loadEnvConfig(process.cwd(), true);`,
+        '/workspace/src/run.js',
+        '/workspace',
+        'entry_script'
+      )!;
+
+      const ctx = buildEnvironmentContext({
+        workspaceRoot: '/workspace',
+        packageRoot: '/workspace',
+        packageJson: pkg,
+        nextEnvLoaders: [loader],
+      });
+
+      expect(ctx.framework).toBe('nextjs');
+      expect(ctx.mode).toBe('test');
+      expect(ctx.resolutionReadiness).toBe('ready');
+
+      const files = [
+        makeEnvFile('/workspace/.env', 'VAR=base\nLOCAL_ONLY=base'),
+        makeEnvFile('/workspace/.env.local', 'LOCAL_ONLY=should_exclude'),
+        makeEnvFile('/workspace/.env.test', 'VAR=test'),
+      ];
+      expect(resolveEnvVariableForContext('VAR', ctx, files, true).displayValue).toBe('test');
+      expect(resolveEnvVariableForContext('LOCAL_ONLY', ctx, files, true).displayValue).toBe('base');
+    });
+
+    it('produces test mode and excludes .env.local for verified test-runner setup, while rejecting unverified setup', () => {
+      const pkg = parsePackageJsonSummary(
+        JSON.stringify({ name: 'next-app', dependencies: { next: '^14.0.0' } })
+      );
+      const loader = inspectNextEnvLoaderContent(
+        `import { loadEnvConfig } from '@next/env'; loadEnvConfig(process.cwd(), true);`,
+        '/workspace/jest.setup.ts',
+        '/workspace',
+        'test_setup'
+      )!;
+
+      // Verified test runner establishes NODE_ENV=test -> overrides dev=true and excludes .env.local
+      const verifiedCtx = buildEnvironmentContext({
+        workspaceRoot: '/workspace',
+        packageRoot: '/workspace',
+        packageJson: pkg,
+        testRunnerConfig: { setsNodeEnvTest: true, setupFiles: ['./jest.setup.ts'] },
+        nextEnvLoaders: [loader],
+      });
+      expect(verifiedCtx.mode).toBe('test');
+      expect(verifiedCtx.resolutionReadiness).toBe('ready');
+
+      const files = [
+        makeEnvFile('/workspace/.env', 'LOCAL_KEY=from_base\nTEST_KEY=from_base'),
+        makeEnvFile('/workspace/.env.local', 'LOCAL_KEY=from_local'),
+        makeEnvFile('/workspace/.env.test', 'TEST_KEY=from_test'),
+      ];
+      expect(resolveEnvVariableForContext('LOCAL_KEY', verifiedCtx, files, true).displayValue).toBe('from_base');
+      expect(resolveEnvVariableForContext('TEST_KEY', verifiedCtx, files, true).displayValue).toBe('from_test');
+
+      // When testRunnerConfig does NOT establish NODE_ENV=test and no script sets it, do not invent test mode
+      const unverifiedCtx = buildEnvironmentContext({
+        workspaceRoot: '/workspace',
+        packageRoot: '/workspace',
+        packageJson: pkg,
+        testRunnerConfig: { setsNodeEnvTest: false, setupFiles: ['./jest.setup.ts'] },
+        nextEnvLoaders: [
+          inspectNextEnvLoaderContent(
+            `import { loadEnvConfig } from '@next/env'; loadEnvConfig(process.cwd());`,
+            '/workspace/jest.setup.ts',
+            '/workspace',
+            'test_setup'
+          )!,
+        ],
+      });
+      expect(unverifiedCtx.mode).toBeNull();
+      expect(unverifiedCtx.resolutionReadiness).toBe('unresolved_ambiguity');
+    });
+
+    it('suppresses confident resolution when loadEnvConfig second argument is dynamic, even if selected', () => {
+      const pkg = parsePackageJsonSummary(
+        JSON.stringify({
+          name: 'next-app',
+          dependencies: { next: '^14.0.0' },
+          scripts: { start: 'node src/server.js' },
+        })
+      );
+      const loader = inspectNextEnvLoaderContent(
+        `import { loadEnvConfig } from '@next/env'; loadEnvConfig(process.cwd(), process.env.IS_DEV === '1');`,
+        '/workspace/src/server.js',
+        '/workspace',
+        'entry_script'
+      )!;
+
+      const ctx = buildEnvironmentContext({
+        workspaceRoot: '/workspace',
+        packageRoot: '/workspace',
+        packageJson: pkg,
+        nextEnvLoaders: [loader],
+        override: { selectedRunProfileId: 'script:start' },
+      });
+
+      expect(ctx.mode).toBeNull();
+      expect(ctx.resolutionReadiness).toBe('unresolved_dynamic');
+      expect(
+        resolveEnvVariableForContext('KEY', ctx, [makeEnvFile('/workspace/.env', 'KEY=val')]).status
+      ).toBe('not_configured');
+    });
   });
 
   describe('Node.js native & Generic non-loading', () => {

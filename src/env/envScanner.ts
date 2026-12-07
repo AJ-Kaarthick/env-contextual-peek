@@ -282,6 +282,9 @@ export async function scanWorkspaceProjects(
       }
 
       if (testCfg) {
+        const hasScriptTestEnv = inspectedScripts.some((s) => s.inlineNodeEnv === 'test');
+        const setupReachability =
+          testCfg.setsNodeEnvTest || hasScriptTestEnv ? 'test_setup' : 'candidate_only';
         for (const relSetup of testCfg.setupFiles) {
           const setupPath = path.isAbsolute(relSetup)
             ? path.normalize(relSetup)
@@ -290,7 +293,7 @@ export async function scanWorkspaceProjects(
             checkedFiles.add(setupPath);
             const raw = await readTextFileSafe(vscode.Uri.file(setupPath));
             if (raw !== null) {
-              const nl = inspectNextEnvLoaderContent(raw, setupPath, dir, 'test_setup');
+              const nl = inspectNextEnvLoaderContent(raw, setupPath, dir, setupReachability);
               if (nl) nextEnvLoaders.push(nl);
             }
           }

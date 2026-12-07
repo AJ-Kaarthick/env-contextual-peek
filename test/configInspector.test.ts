@@ -131,9 +131,37 @@ describe('configInspector', () => {
       expect(res).toEqual({
         sourceFile: '/workspace/apps/web/jest.setup.ts',
         projectDir: '/workspace/apps/web',
+        devArgument: 'omitted',
         certainty: 'inferred',
         reachability: 'test_setup',
       });
+
+      expect(
+        inspectNextEnvLoaderContent(
+          `import { loadEnvConfig } from '@next/env'; loadEnvConfig(process.cwd(), true);`,
+          '/workspace/apps/web/server.ts',
+          '/workspace/apps/web',
+          'entry_script'
+        )?.devArgument
+      ).toBe(true);
+
+      expect(
+        inspectNextEnvLoaderContent(
+          `import { loadEnvConfig } from '@next/env'; loadEnvConfig(process.cwd(), false);`,
+          '/workspace/apps/web/server.ts',
+          '/workspace/apps/web',
+          'entry_script'
+        )?.devArgument
+      ).toBe(false);
+
+      expect(
+        inspectNextEnvLoaderContent(
+          `import { loadEnvConfig } from '@next/env'; loadEnvConfig(process.cwd(), isDev);`,
+          '/workspace/apps/web/server.ts',
+          '/workspace/apps/web',
+          'entry_script'
+        )?.devArgument
+      ).toBe('dynamic');
 
       const dirNameCode = `
         const { loadEnvConfig } = require('@next/env');
