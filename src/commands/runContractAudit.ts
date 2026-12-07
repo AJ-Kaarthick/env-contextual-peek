@@ -2,20 +2,16 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 import { EnvCache } from '../env/envCache';
 import { ScannedProjectEntry } from '../env/envScanner';
-import {
-  encodeMissingTemplateCode,
-  runContractAuditAnalysis,
-  scanProjectSourceReferences,
-} from '../audit/contractAuditor';
+import { ContractAuditManager } from '../audit/contractAuditManager';
 import { EnvFile } from '../types';
 
 /**
- * Runs a bounded, cancellable Environment Contract Audit on a selected project.
- * Never logs or prints raw secret values.
+ * Runs a bounded, cancellable manual Environment Contract Audit (force-refresh)
+ * on a selected project. Never clears sibling project diagnostics and never prints raw secret values.
  */
 export async function runContractAudit(
   envCache: EnvCache,
-  diagnosticCollection: vscode.DiagnosticCollection,
+  auditManager: ContractAuditManager,
   outputChannel: vscode.OutputChannel
 ): Promise<void> {
   const projects = await envCache.getProjects();
@@ -60,18 +56,19 @@ export async function runContractAudit(
   if (templateFiles.length === 1) {
     selectedTemplate = templateFiles[0];
   } else if (templateFiles.length > 1) {
-    if (context.selectedTemplatePath) {
-      selectedTemplate = templateFiles.find(
-        (t) => t.filePath === context.selectedTemplatePath
-      );
-    }
+    const savedNormPath = context.selectedTemplatePath
+      ? path.normalize(context.selectedTemplatePath)
+      : undefined;
 
-    const templateItems = templateFiles.map((t) => ({
-      label: `$(file-code) ${t.fileName}`,
-      description: t.relativePath,
-      detail: `${t.variables.size} key(s)`,
-      file: t,
-    }));
+    const templateItems = templateFiles.map((t) => {
+      const isCurrent = savedNormPath !== undefined && path.normalize(t.filePath) === savedNormPath;
+      return {
+        label: `${isCurrent ? '$(check) ' : '$(file-code) '}${t.fileName}`,
+        description: t.relativePath,
+        detail: `${t.variables.size} key(s)${isCurrent ? ' · Currently selected' : ''}`,
+        file: t,
+      };
+    });
 
     const pickedTemplate = await vscode.window.showQuickPick(templateItems, {
       placeHolder: `Multiple templates found in ${context.projectName}. Select contract template:`,
@@ -82,10 +79,12 @@ export async function runContractAudit(
     }
     selectedTemplate = pickedTemplate.file;
 
-    await envCache.setProjectOverride(context.packageRoot, {
-      ...envCache.getPersistedOverrides()[path.normalize(context.packageRoot)],
-      selectedTemplatePath: selectedTemplate.filePath,
-    });
+    if (savedNormPath !== path.normalize(selectedTemplate.filePath)) {
+      await envCache.setProjectOverride(context.packageRoot, {
+        ...envCache.getPersistedOverrides()[path.normalize(context.packageRoot)],
+        selectedTemplatePath: selectedTemplate.filePath,
+      });
+    }
   }
 
   const auditResult = await vscode.window.withProgress(
@@ -94,58 +93,19 @@ export async function runContractAudit(
       title: `.env Contextual Peek: Auditing ${context.projectName}...`,
       cancellable: true,
     },
-    async (_progress, token) => {
-      const scanRes = await scanProjectSourceReferences(context.packageRoot, token);
-      if (scanRes.cancelled) {
-        return null;
-      }
-
-      return runContractAuditAnalysis({
-        context,
-        projectEnvFiles: envFiles,
+    async (_progress, token) =>
+      auditManager.runProjectAudit(context.projectId, {
+        mode: 'manual',
         selectedTemplate,
-        sourceReferences: scanRes.references,
-        scannedFileCount: scanRes.scannedFileCount,
-        skippedLargeFiles: scanRes.skippedLargeFiles,
-        truncatedByLimit: scanRes.truncatedByLimit,
-      });
-    }
+        forceFullRescan: true,
+        outputChannel,
+        cancellationToken: token,
+      })
   );
 
   if (!auditResult) {
     vscode.window.showInformationMessage('.env Contextual Peek: Contract Audit cancelled.');
     return;
-  }
-
-  // Publish findings to DiagnosticCollection grouped by file URI
-  diagnosticCollection.clear();
-  const diagsByPath = new Map<string, vscode.Diagnostic[]>();
-
-  for (const finding of auditResult.findings) {
-    const severity =
-      finding.severity === 'warning'
-        ? vscode.DiagnosticSeverity.Warning
-        : vscode.DiagnosticSeverity.Information;
-    const range = new vscode.Range(
-      finding.line,
-      finding.startCharacter,
-      finding.line,
-      Math.max(finding.endCharacter, finding.startCharacter + 1)
-    );
-    const diag = new vscode.Diagnostic(range, finding.message, severity);
-    diag.source = 'env-contextual-peek';
-    diag.code =
-      finding.kind === 'missing_from_template' && finding.templatePath
-        ? encodeMissingTemplateCode(finding.key, finding.templatePath)
-        : finding.kind;
-
-    const list = diagsByPath.get(finding.filePath) ?? [];
-    list.push(diag);
-    diagsByPath.set(finding.filePath, list);
-  }
-
-  for (const [filePath, diags] of diagsByPath.entries()) {
-    diagnosticCollection.set(vscode.Uri.file(filePath), diags);
   }
 
   // Write sanitized summary to OutputChannel (ZERO raw secret values!)

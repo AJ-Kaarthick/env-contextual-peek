@@ -1,6 +1,8 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
 import { decodeMissingTemplateCode } from '../audit/contractAuditor';
+import { EnvCache } from '../env/envCache';
+import type { ContractAuditManager } from '../audit/contractAuditManager';
 
 /**
  * Provides safe Quick Fixes for missing-from-template diagnostics.
@@ -61,7 +63,10 @@ export class EnvContractCodeActionProvider implements vscode.CodeActionProvider 
  * Executes a safe placeholder insertion (`KEY=`) into an existing workspace template file.
  * Never creates new files, never deletes entries, and never copies secret values.
  */
-export async function insertTemplatePlaceholder(args?: unknown): Promise<boolean> {
+export async function insertTemplatePlaceholder(
+  args?: unknown,
+  deps?: { envCache?: EnvCache; auditManager?: ContractAuditManager }
+): Promise<boolean> {
   if (!args || typeof args !== 'object') {
     return false;
   }
@@ -101,7 +106,36 @@ export async function insertTemplatePlaceholder(args?: unknown): Promise<boolean
     const edit = new vscode.WorkspaceEdit();
     edit.insert(templateUri, insertPos, `${prefix}${key}=\n`);
 
-    return await vscode.workspace.applyEdit(edit);
+    const applied = await vscode.workspace.applyEdit(edit);
+    if (!applied) {
+      return false;
+    }
+
+    if (deps?.envCache) {
+      const normTemplatePath = path.normalize(templatePath);
+      const openDocs = Array.isArray(vscode.workspace.textDocuments)
+        ? vscode.workspace.textDocuments
+        : [];
+      const updatedDoc =
+        openDocs.find(
+          (d) => d.uri?.scheme === 'file' && path.normalize(d.uri.fsPath) === normTemplatePath
+        ) ?? (await vscode.workspace.openTextDocument(templateUri));
+
+      const { projectId } = deps.envCache.handleDocumentBufferChange(updatedDoc);
+      if (deps.auditManager) {
+        const resolvedProjectId =
+          projectId ??
+          (await deps.envCache.getProjectForDocument(normTemplatePath))?.context.projectId;
+        if (resolvedProjectId) {
+          deps.auditManager.scheduleProjectAudit(resolvedProjectId, {
+            delayMs: deps.auditManager.getQuickFixDebounceMs(),
+            trigger: 'quickfix',
+          });
+        }
+      }
+    }
+
+    return true;
   } catch {
     vscode.window.showErrorMessage(`Unable to update template file: ${path.basename(templatePath)}`);
     return false;

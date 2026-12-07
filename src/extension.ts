@@ -12,6 +12,7 @@ import { refreshEnv } from './commands/refreshEnv';
 import { openDefinition } from './commands/openDefinition';
 import { selectContext } from './commands/selectContext';
 import { runContractAudit } from './commands/runContractAudit';
+import { ContractAuditManager } from './audit/contractAuditManager';
 
 export const DOCUMENT_SELECTORS: vscode.DocumentSelector = [
   { language: 'javascript', scheme: 'file' },
@@ -30,6 +31,8 @@ export function activate(context: vscode.ExtensionContext): void {
   const auditOutputChannel = vscode.window.createOutputChannel(
     '.env Contextual Peek Audit'
   );
+  const auditManager = new ContractAuditManager(envCache, diagnosticCollection);
+  auditManager.registerListeners(context);
   context.subscriptions.push(diagnosticCollection, auditOutputChannel);
 
   // Register Hover, Definition, Completion, and Code Action Providers
@@ -69,10 +72,10 @@ export function activate(context: vscode.ExtensionContext): void {
       selectContext(envCache)
     ),
     vscode.commands.registerCommand('envContextualPeek.runContractAudit', () =>
-      runContractAudit(envCache, diagnosticCollection, auditOutputChannel)
+      runContractAudit(envCache, auditManager, auditOutputChannel)
     ),
     vscode.commands.registerCommand('envContextualPeek.insertTemplatePlaceholder', (args) =>
-      insertTemplatePlaceholder(args)
+      insertTemplatePlaceholder(args, { envCache, auditManager })
     )
   );
 

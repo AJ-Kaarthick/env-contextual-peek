@@ -49,10 +49,18 @@ function runIsolatedActivationSmoke(bundlePath: string): {
       CodeAction: class CodeAction { constructor(title, kind) { this.title = title; this.kind = kind; } },
       WorkspaceEdit: class WorkspaceEdit { insert() {} },
       ProgressLocation: { Notification: 15 },
+      CancellationTokenSource: class CancellationTokenSource {
+        constructor() {
+          this.token = { isCancellationRequested: false, onCancellationRequested: () => ({ dispose: () => {} }) };
+        }
+        cancel() { this.token.isCancellationRequested = true; }
+        dispose() {}
+      },
       RelativePattern: class RelativePattern { constructor(base, pattern) { this.base = base; this.pattern = pattern; } },
       TextEditorRevealType: { InCenter: 1 },
       workspace: {
         workspaceFolders: [{ uri: makeUri('/smoke-ws'), name: 'smoke-ws', index: 0 }],
+        textDocuments: [],
         asRelativePath: (u) => (typeof u === 'string' ? u : u.fsPath).replace(/^\\/smoke-ws\\//, ''),
         findFiles: async (inc) => {
           const pat = String(inc);
@@ -72,6 +80,12 @@ function runIsolatedActivationSmoke(bundlePath: string): {
           dispose: () => {},
         }),
         onDidChangeWorkspaceFolders: () => ({ dispose: () => {} }),
+        onDidChangeTextDocument: () => ({ dispose: () => {} }),
+        onDidSaveTextDocument: () => ({ dispose: () => {} }),
+        onDidCloseTextDocument: () => ({ dispose: () => {} }),
+        onDidCreateFiles: () => ({ dispose: () => {} }),
+        onDidDeleteFiles: () => ({ dispose: () => {} }),
+        onDidRenameFiles: () => ({ dispose: () => {} }),
         getConfiguration: () => ({ get: (_k, def) => def }),
         getWorkspaceFolder: (u) => u.fsPath.startsWith('/smoke-ws') ? { uri: makeUri('/smoke-ws') } : undefined,
       },
@@ -82,7 +96,7 @@ function runIsolatedActivationSmoke(bundlePath: string): {
         showErrorMessage: async () => {},
       },
       languages: {
-        createDiagnosticCollection: () => ({ set: () => {}, clear: () => {}, dispose: () => {} }),
+        createDiagnosticCollection: () => ({ set: () => {}, delete: () => {}, clear: () => {}, dispose: () => {} }),
         registerHoverProvider: (_sel, prov) => { global.__hoverProv = prov; return { dispose: () => {} }; },
         registerDefinitionProvider: () => ({ dispose: () => {} }),
         registerCompletionItemProvider: () => ({ dispose: () => {} }),

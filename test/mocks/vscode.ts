@@ -7,6 +7,32 @@ export const Uri = {
   }),
 };
 
+function createEmitter<T>() {
+  const listeners = new Set<(e: T) => any>();
+  const subscribe = (listener: (e: T) => any, thisArgs?: any, disposables?: any[]) => {
+    const bound = thisArgs ? listener.bind(thisArgs) : listener;
+    listeners.add(bound);
+    const disp = { dispose: () => listeners.delete(bound) };
+    if (Array.isArray(disposables)) {
+      disposables.push(disp);
+    }
+    return disp;
+  };
+  const fire = (event: T) => {
+    for (const l of listeners) {
+      l(event);
+    }
+  };
+  return { subscribe, fire, clear: () => listeners.clear() };
+}
+
+const didChangeTextDocEmitter = createEmitter<any>();
+const didSaveTextDocEmitter = createEmitter<any>();
+const didCloseTextDocEmitter = createEmitter<any>();
+const didCreateFilesEmitter = createEmitter<any>();
+const didDeleteFilesEmitter = createEmitter<any>();
+const didRenameFilesEmitter = createEmitter<any>();
+
 export const workspace = {
   workspaceFolders: [
     {
@@ -15,6 +41,7 @@ export const workspace = {
       index: 0,
     },
   ],
+  textDocuments: [] as any[],
   asRelativePath: (uriOrPath: any) => {
     const p = typeof uriOrPath === 'string' ? uriOrPath : uriOrPath.fsPath;
     return p.replace(/^\/workspace\//, '');
@@ -31,6 +58,26 @@ export const workspace = {
     dispose: () => {},
   }),
   onDidChangeWorkspaceFolders: () => ({ dispose: () => {} }),
+  onDidChangeTextDocument: didChangeTextDocEmitter.subscribe,
+  onDidSaveTextDocument: didSaveTextDocEmitter.subscribe,
+  onDidCloseTextDocument: didCloseTextDocEmitter.subscribe,
+  onDidCreateFiles: didCreateFilesEmitter.subscribe,
+  onDidDeleteFiles: didDeleteFilesEmitter.subscribe,
+  onDidRenameFiles: didRenameFilesEmitter.subscribe,
+  __emitDidChangeTextDocument: didChangeTextDocEmitter.fire,
+  __emitDidSaveTextDocument: didSaveTextDocEmitter.fire,
+  __emitDidCloseTextDocument: didCloseTextDocEmitter.fire,
+  __emitDidCreateFiles: didCreateFilesEmitter.fire,
+  __emitDidDeleteFiles: didDeleteFilesEmitter.fire,
+  __emitDidRenameFiles: didRenameFilesEmitter.fire,
+  __resetEmitters: () => {
+    didChangeTextDocEmitter.clear();
+    didSaveTextDocEmitter.clear();
+    didCloseTextDocEmitter.clear();
+    didCreateFilesEmitter.clear();
+    didDeleteFilesEmitter.clear();
+    didRenameFilesEmitter.clear();
+  },
   getConfiguration: () => ({
     get: (_key: string, defaultValue: any) => defaultValue,
   }),
@@ -206,6 +253,39 @@ export class WorkspaceEdit {
   public edits: Array<{ uri: any; position: Position; text: string }> = [];
   insert(uri: any, position: Position, newText: string) {
     this.edits.push({ uri, position, text: newText });
+  }
+}
+
+export class CancellationTokenSource {
+  private listeners = new Set<() => void>();
+  public token: {
+    isCancellationRequested: boolean;
+    onCancellationRequested: (listener: () => void) => { dispose: () => void };
+  };
+
+  constructor() {
+    const listeners = this.listeners;
+    const token = {
+      isCancellationRequested: false,
+      onCancellationRequested: (listener: () => void) => {
+        listeners.add(listener);
+        return { dispose: () => listeners.delete(listener) };
+      },
+    };
+    this.token = token;
+  }
+
+  cancel(): void {
+    if (!this.token.isCancellationRequested) {
+      this.token.isCancellationRequested = true;
+      for (const l of this.listeners) {
+        l();
+      }
+    }
+  }
+
+  dispose(): void {
+    this.listeners.clear();
   }
 }
 

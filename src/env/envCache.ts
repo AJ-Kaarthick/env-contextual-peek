@@ -139,6 +139,13 @@ export class EnvCache {
   }
 
   /**
+   * Returns the current in-memory snapshot of discovered projects synchronously.
+   */
+  public getCachedProjects(): ScannedProjectEntry[] {
+    return Array.from(this.projects.values());
+  }
+
+  /**
    * Resolves the nearest enclosing promoted project entry for a given source or env file path.
    */
   public async getProjectForDocument(filePath: string): Promise<ScannedProjectEntry | undefined> {
