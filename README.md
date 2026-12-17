@@ -132,9 +132,9 @@ Select Environment Context
 
 ## Supported Syntax
 
-Recognized across `.js`, `.ts`, `.jsx`, `.tsx` (ignoring comments, string literals, regex literals, non-interpolated template text, and unquoted dynamic lookups `process.env[varName]`):
-- `process.env.VARIABLE_NAME`, `process.env["VARIABLE_NAME"]`, `process.env['VARIABLE_NAME']`
-- `import.meta.env.VARIABLE_NAME`, `import.meta.env["VARIABLE_NAME"]`, `import.meta.env['VARIABLE_NAME']`
+Recognized across `.js`, `.ts`, `.jsx`, `.tsx`, `.mjs`, `.cjs`, `.mts`, `.cts` (ignoring comments, string literals, regex literals, non-interpolated template text, and unquoted dynamic lookups `process.env[varName]`):
+- `process.env.VARIABLE_NAME`, `process.env["VARIABLE_NAME"]`, `process.env['VARIABLE_NAME']`, ``process.env[`VARIABLE_NAME`]``
+- `import.meta.env.VARIABLE_NAME`, `import.meta.env["VARIABLE_NAME"]`, `import.meta.env['VARIABLE_NAME']`, ``import.meta.env[`VARIABLE_NAME`]``
 
 ---
 

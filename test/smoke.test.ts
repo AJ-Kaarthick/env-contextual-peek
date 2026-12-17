@@ -171,7 +171,16 @@ describe('production artifact smoke tests', () => {
 
   it('packages clean env-contextual-peek-1.1.0.vsix and activates the extracted bundle', () => {
     const vsixPath = path.join(PROJECT_ROOT, 'env-contextual-peek-1.1.0.vsix');
-    execFileSync('vsce', ['package', '--no-dependencies'], { cwd: PROJECT_ROOT });
+    const localVsce = path.join(
+      PROJECT_ROOT,
+      'node_modules',
+      '.bin',
+      process.platform === 'win32' ? 'vsce.cmd' : 'vsce'
+    );
+    execFileSync(localVsce, ['package', '--no-dependencies'], {
+      cwd: PROJECT_ROOT,
+      shell: process.platform === 'win32',
+    });
     expect(fs.existsSync(vsixPath)).toBe(true);
 
     const zipList = execFileSync('unzip', ['-l', vsixPath], { encoding: 'utf8' });
